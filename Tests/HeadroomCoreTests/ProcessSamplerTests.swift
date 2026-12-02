@@ -1,15 +1,21 @@
+#if canImport(Darwin)
 import Darwin
+#else
+import Glibc
+#endif
 import Foundation
 import Testing
 
 @testable import HeadroomCore
 
 @Suite struct ProcessSamplerTests {
+    #if os(macOS)
     @Test func timebaseConversion() {
         let timebase = mach_timebase_info_data_t(numer: 125, denom: 3)
         let seconds = ProcessSampler.cpuSeconds(userNs: 24, systemNs: 0, timebase: timebase)
         #expect(abs(seconds - 1000e-9) < 1e-15)
     }
+    #endif
 
     @Test func selfAppearsAttributed() {
         var sampler = ProcessSampler()
@@ -65,11 +71,22 @@ import Testing
             waitpid(pid, &status, 0)
         }
         let deadline = Date().addingTimeInterval(5)
+        #if os(Linux)
+        // Clock ticks of 10 ms: wait for 50 ms of CPU.
+        while Date() < deadline, Self.cpuTicks(pid) < 5 { usleep(10_000) }
+        #else
         while Date() < deadline, Self.cpuTicks(pid) < 1_000_000 { usleep(10_000) }
+        #endif
         let usage = try #require(sampler.sweep().first { $0.identity.key.pid == pid })
         #expect(usage.cpuSeconds > 0)
     }
 
+    #if os(Linux)
+    private static func cpuTicks(_ pid: pid_t) -> UInt64 {
+        guard let stat = LinuxProc.readString("/proc/\(pid)/stat").flatMap({ LinuxProc.pidStat($0) }) else { return 0 }
+        return stat.utime + stat.stime
+    }
+    #else
     private static func cpuTicks(_ pid: pid_t) -> UInt64 {
         var info = rusage_info_v6()
         let status = withUnsafeMutablePointer(to: &info) { pointer in
@@ -79,6 +96,7 @@ import Testing
         }
         return status == 0 ? info.ri_user_time + info.ri_system_time : 0
     }
+    #endif
 
     @Test func burnShowsCPU() async {
         var sampler = ProcessSampler()
@@ -97,6 +115,26 @@ import Testing
         #expect((me?.cpuSeconds ?? 0) >= 0.2)
     }
 
+    #if os(Linux)
+    /// Kernel threads are left out of the sweep on purpose, so coverage is measured against user processes, and
+    /// only those alive both before and after the sweep: parallel tests start and end processes all the time.
+    @Test func sweepCoversAllProcesses() throws {
+        func userPids() -> Set<Int32> {
+            Set(ProcessSampler.listPids(procRoot: "/proc").filter { pid in
+                guard let stat = LinuxProc.readString("/proc/\(pid)/stat").flatMap({ LinuxProc.pidStat($0) }) else {
+                    return false
+                }
+                return !stat.isKernelThread
+            })
+        }
+        let before = userPids()
+        var sampler = ProcessSampler()
+        let swept = Set(sampler.sweep().map(\.identity.key.pid))
+        let stable = before.intersection(userPids())
+        try #require(!stable.isEmpty)
+        #expect(stable.subtracting(swept).count <= stable.count / 50)
+    }
+    #else
     // Restricted environments deny PROC_PIDTBSDINFO for many pids (EPERM), and those can't be keyed, so
     // coverage is measured against the pids an independent probe can inspect rather than the raw list.
     @Test func sweepCoversAllProcesses() {
@@ -116,6 +154,7 @@ import Testing
         let sweptMax = usages.map(\.identity.key.pid).max() ?? 0
         #expect(sweptMax >= keyable[keyable.count * 9 / 10])
     }
+    #endif
 
     @Test func exitedProcessIsEvicted() throws {
         var pid: pid_t = 0

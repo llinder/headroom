@@ -22,6 +22,7 @@ private func commands(_ data: Data, event: String = "SessionStart") throws -> [S
 }
 
 @Suite struct HookConfigTests {
+    #if os(macOS)
     @Test func plistKeys() throws {
         let data = try LaunchAgent.plist(binary: "/opt/headroomd")
         let plist = try #require(try PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any])
@@ -34,6 +35,7 @@ private func commands(_ data: Data, event: String = "SessionStart") throws -> [S
         #expect(plist["StandardOutPath"] as? String == "/dev/null")
         #expect(plist["StandardErrorPath"] as? String == "/dev/null")
     }
+    #endif
 
     @Test func mergePreservesExisting() throws {
         let out = try HookConfig.merged(Data(existing.utf8), event: "SessionStart", matcher: nil, command: ours)
@@ -219,6 +221,35 @@ private final class Home {
         onPath[name] == nil ? nil : "/fake/bin/\(name)"
     }
 
+    #if os(Linux)
+    var lingerDirectory: URL { dir.appending(path: "linger") }
+    var systemctlCalls: [[String]] = []
+    /// Exit status per systemctl subcommand; anything not listed succeeds.
+    var systemctlStatus: [String: Int32] = [:]
+
+    func install(agents: Bool) -> (Int32, [String], [String]) {
+        var out: [String] = []
+        var err: [String] = []
+        let code = Install.run(
+            agents: agents, home: home, sourceDir: source, user: "tester", lingerDirectory: lingerDirectory,
+            now: Date(timeIntervalSince1970: 1_800_000_000),
+            systemctl: { args in
+                self.systemctlCalls.append(args)
+                return self.systemctlStatus[args[0]] ?? 0
+            },
+            runner: runner, find: find, out: { out.append($0) }, err: { err.append($0) })
+        return (code, out, err)
+    }
+
+    func uninstall() -> (Int32, [String]) {
+        var out: [String] = []
+        let code = Install.uninstall(
+            home: home, dataDirectory: dir.appending(path: "data"), now: Date(timeIntervalSince1970: 1_800_000_001),
+            systemctl: { self.systemctlCalls.append($0); return 0 }, runner: runner, find: find,
+            out: { out.append($0) }, err: { _ in })
+        return (code, out)
+    }
+    #else
     func install(agents: Bool, bootstrapStatus: Int32 = 0) -> (Int32, [String], [String]) {
         var out: [String] = []
         var err: [String] = []
@@ -243,9 +274,11 @@ private final class Home {
             out: { out.append($0) }, err: { _ in })
         return (code, out)
     }
+    #endif
 }
 
 @Suite struct InstallRunTests {
+    #if os(macOS)
     @Test func installsBinariesPlistAndBootstraps() throws {
         let h = try Home()
         let (code, _, _) = h.install(agents: false)
@@ -262,6 +295,7 @@ private final class Home {
             ])
         #expect(!FileManager.default.fileExists(atPath: h.home.appending(path: ".claude/settings.json").path))
     }
+    #endif
 
     @Test func reinstallReplacesBinaries() throws {
         let h = try Home()
@@ -271,12 +305,14 @@ private final class Home {
         #expect(try String(contentsOf: h.home.appending(path: ".local/bin/headroomd"), encoding: .utf8) == "new")
     }
 
+    #if os(macOS)
     @Test func bootstrapFailureReturnsOne() throws {
         let h = try Home()
         let (code, _, err) = h.install(agents: false, bootstrapStatus: 5)
         #expect(code == 1)
         #expect(!err.isEmpty)
     }
+    #endif
 
     @Test func agentsMergesBacksUpAndSkipsMissingDirs() throws {
         let h = try Home()
@@ -362,6 +398,7 @@ private final class Home {
         #expect(err.contains { $0.contains("settings.json") })
     }
 
+    #if os(macOS)
     @Test func uninstallRemovesEverythingOursAndKeepsData() throws {
         let h = try Home()
         let settings = h.home.appending(path: ".claude/settings.json")
@@ -378,7 +415,9 @@ private final class Home {
         #expect(try commands(Data(contentsOf: settings)) == ["bash herdr-agent-state.sh session"])
         #expect(out.contains { $0.contains("data") && $0.contains("kept") })
     }
+    #endif
 
+    #if os(macOS)
     @Test func bootstrapRetriesAfterTransientFailure() throws {
         let h = try Home()
         h.bootstrapResults = [5, 0]
@@ -387,13 +426,16 @@ private final class Home {
         #expect(h.launchctlCalls.filter { $0.first == "bootstrap" }.count == 2)
         #expect(h.sleeps == [0.2])
     }
+    #endif
 
+    #if os(macOS)
     @Test func bootstrapGivesUpAfterFiveAttempts() throws {
         let h = try Home()
         let (code, _, _) = h.install(agents: false, bootstrapStatus: 5)
         #expect(code == 1)
         #expect(h.launchctlCalls.filter { $0.first == "bootstrap" }.count == 5)
     }
+    #endif
 
     @Test func unreadableFileIsLeftAlone() throws {
         let h = try Home()
@@ -440,6 +482,7 @@ private final class Home {
         #expect(mode?.intValue == 0o600)
     }
 
+    #if os(macOS)
     @Test func missingSourceBinaryInstallsNothing() throws {
         let h = try Home()
         try FileManager.default.removeItem(at: h.source.appending(path: "headroomd"))
@@ -449,6 +492,7 @@ private final class Home {
         #expect(!FileManager.default.fileExists(atPath: h.home.appending(path: ".local/bin/headroom").path))
         #expect(h.launchctlCalls.isEmpty)
     }
+    #endif
 
     @Test func uninstallOnEmptyHomeSucceeds() throws {
         let h = try Home()
@@ -563,3 +607,101 @@ private final class Home {
         #expect(h.runnerCalls.isEmpty)
     }
 }
+
+#if os(Linux)
+@Suite struct SystemdInstallTests {
+    private static let unitPath = ".config/systemd/user/headroomd.service"
+
+    @Test func unitRunsTheRecorderAndRestartsIt() {
+        let unit = SystemdUnit.contents(binary: "/home/u/.local/bin/headroomd")
+        #expect(unit.contains("ExecStart=\"/home/u/.local/bin/headroomd\"\n"))
+        #expect(unit.contains("Restart=always\n"))
+        #expect(unit.contains("RestartSec=10\n"))
+        #expect(unit.contains("WantedBy=default.target\n"))
+    }
+
+    @Test func unitPathIsQuotedAndEscaped() {
+        #expect(SystemdUnit.quoted("/home/a b/100%/x\"y") == #""/home/a b/100%%/x\"y""#)
+    }
+
+    @Test func installsBinariesUnitAndStartsIt() throws {
+        let h = try Home()
+        try FileManager.default.createDirectory(at: h.lingerDirectory, withIntermediateDirectories: true)
+        try Data().write(to: h.lingerDirectory.appending(path: "tester"))
+        let (code, out, err) = h.install(agents: false)
+        #expect(code == 0)
+        #expect(err.isEmpty)
+        let bin = h.home.appending(path: ".local/bin")
+        #expect(try String(contentsOf: bin.appending(path: "headroomd"), encoding: .utf8) == "bin-headroomd")
+        let unit = try String(contentsOf: h.home.appending(path: Self.unitPath), encoding: .utf8)
+        #expect(unit.contains("ExecStart=\"\(bin.appending(path: "headroomd").path)\""))
+        #expect(h.systemctlCalls == [["daemon-reload"], ["enable", "headroomd.service"], ["restart", "headroomd.service"]])
+        #expect(out.contains { $0.contains("started headroomd.service") })
+        #expect(!out.contains { $0.contains("linger") }, "linger is on, so there is nothing to say")
+    }
+
+    @Test func lingerOffIsReported() throws {
+        let h = try Home()
+        let (code, out, _) = h.install(agents: false)
+        #expect(code == 0)
+        #expect(out.contains { $0.contains("linger is off") && $0.contains("loginctl enable-linger tester") })
+    }
+
+    @Test func missingUserManagerSaysSoAndHintsLinger() throws {
+        let h = try Home()
+        h.systemctlStatus = ["daemon-reload": 1]
+        let (code, _, err) = h.install(agents: false)
+        #expect(code == 1)
+        #expect(err.contains { $0.contains("no systemd user manager") && $0.contains("loginctl enable-linger tester") })
+        #expect(h.systemctlCalls == [["daemon-reload"]], "nothing to enable without a manager")
+        #expect(FileManager.default.fileExists(atPath: h.home.appending(path: Self.unitPath).path))
+        #expect(FileManager.default.fileExists(atPath: h.home.appending(path: ".local/bin/headroomd").path))
+    }
+
+    @Test func failedRestartReturnsOne() throws {
+        let h = try Home()
+        h.systemctlStatus = ["restart": 5]
+        let (code, _, err) = h.install(agents: false)
+        #expect(code == 1)
+        #expect(err.contains { $0.contains("restart headroomd.service") && $0.contains("5") })
+    }
+
+    @Test func missingSourceBinaryInstallsNothing() throws {
+        let h = try Home()
+        try FileManager.default.removeItem(at: h.source.appending(path: "headroomd"))
+        let (code, _, err) = h.install(agents: false)
+        #expect(code == 1)
+        #expect(!err.isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: h.home.appending(path: ".local/bin/headroom").path))
+        #expect(!FileManager.default.fileExists(atPath: h.home.appending(path: Self.unitPath).path))
+        #expect(h.systemctlCalls.isEmpty)
+    }
+
+    @Test func agentHooksUseLocalBin() throws {
+        let h = try Home()
+        let (code, _, _) = h.install(agents: true)
+        #expect(code == 0)
+        let exe = h.home.appending(path: ".local/bin/headroom").path
+        let settings = try Data(contentsOf: h.home.appending(path: ".claude/settings.json"))
+        #expect(try commands(settings) == ["\(exe) agent-hook claude"])
+        #expect(try commands(settings, event: "PreToolUse") == ["\(exe) agent-hook pretool claude"])
+    }
+
+    @Test func uninstallStopsAndRemovesEverythingOursAndKeepsData() throws {
+        let h = try Home()
+        let settings = h.home.appending(path: ".claude/settings.json")
+        try Data(existing.utf8).write(to: settings)
+        _ = h.install(agents: true)
+        h.systemctlCalls = []
+        let (code, out) = h.uninstall()
+        #expect(code == 0)
+        #expect(h.systemctlCalls == [["disable", "--now", "headroomd.service"], ["daemon-reload"]])
+        let fm = FileManager.default
+        #expect(!fm.fileExists(atPath: h.home.appending(path: ".local/bin/headroom").path))
+        #expect(!fm.fileExists(atPath: h.home.appending(path: ".local/bin/headroomd").path))
+        #expect(!fm.fileExists(atPath: h.home.appending(path: Self.unitPath).path))
+        #expect(try commands(Data(contentsOf: settings)) == ["bash herdr-agent-state.sh session"])
+        #expect(out.contains { $0.contains("data") && $0.contains("kept") })
+    }
+}
+#endif

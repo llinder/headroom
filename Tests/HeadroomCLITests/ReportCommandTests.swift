@@ -51,6 +51,7 @@ private final class Fixture {
 }
 
 @Suite struct ReportCommandTests {
+    #if os(macOS)
     @Test func reportCLIWritesFile() throws {
         let f = try Fixture()
         let result = f.run()
@@ -60,6 +61,20 @@ private final class Fixture {
         let size = try FileManager.default.attributesOfItem(atPath: result.file.path)[.size] as? Int ?? 0
         #expect(size > 0)
     }
+    #endif
+
+    #if os(Linux)
+    @Test func reportSaysItNeedsMacOSAndWritesNothing() throws {
+        let f = try Fixture()
+        let result = f.run()
+        #expect(result.status == 1)
+        #expect(result.out.isEmpty)
+        #expect(result.err.count == 1)
+        #expect(result.err.first?.contains("needs macOS") == true)
+        #expect(result.err.first?.contains(f.paths.database.path) == true)
+        #expect(!FileManager.default.fileExists(atPath: result.file.path))
+    }
+    #endif
 
     @Test func missingDatabaseIsAnError() throws {
         let f = try Fixture(seed: false)
@@ -78,6 +93,7 @@ private final class Fixture {
         #expect(result.err.first?.hasPrefix("database unreadable: ") == true)
     }
 
+    #if os(macOS)
     @Test func machinePrefixSelects() throws {
         let f = try Fixture()
         #expect(f.run(machine: String(other.machineId.prefix(6))).status == 0)
@@ -86,13 +102,16 @@ private final class Fixture {
         #expect(none.err == ["headroom: no machine id starts with zzzz"])
         #expect(f.run(machine: "").status == 1)
     }
+    #endif
 
+    #if os(macOS)
     @Test func unknownCurrentMachineFallsBackToMostRecent() throws {
         let f = try Fixture()
         let stranger = MachineInfo(
             model: "Mac99,1", chip: "", serialHash: "z", perfCores: 1, effCores: 0, ramBytes: 0, diskBytes: 0)
         #expect(f.run(current: stranger).status == 0)
     }
+    #endif
 
     @Test func futureSinceIsNamed() throws {
         let f = try Fixture()

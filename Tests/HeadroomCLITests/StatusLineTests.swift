@@ -1,4 +1,8 @@
+#if canImport(Darwin)
 import Darwin
+#else
+import Glibc
+#endif
 import Foundation
 import Testing
 
@@ -178,7 +182,11 @@ private let binary: URL? = {
 
         var times: [Double] = []
         for _ in 0..<200 {
+            #if os(Linux)
+            var fileActions = posix_spawn_file_actions_t()
+            #else
             var fileActions: posix_spawn_file_actions_t?
+            #endif
             posix_spawn_file_actions_init(&fileActions)
             posix_spawn_file_actions_addopen(&fileActions, 1, "/dev/null", O_WRONLY, 0)
             defer { posix_spawn_file_actions_destroy(&fileActions) }
