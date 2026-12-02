@@ -1,12 +1,20 @@
 import Foundation
+#if canImport(IOKit)
 import IOKit
 import IOKit.pwr_mgt
+#endif
 
 public enum PowerEvent: Sendable {
     case willSleep(Double)
     case didWake(Double)
+    #if os(Linux)
+    /// Wall-clock time the recorder never saw although the machine was up: the clock was stepped forward, or the
+    /// process (or the whole VM) was frozen. Recorded as a coverage gap.
+    case clockJump(start: Double, end: Double)
+    #endif
 }
 
+#if os(macOS)
 /// Sleep and wake notifications from IOKit, delivered on the main queue.
 @MainActor
 public final class PowerMonitor {
@@ -87,6 +95,7 @@ private final class Registration {
         IONotificationPortDestroy(notifyPort)
     }
 }
+#endif
 
 /// Finds new jetsam and hang reports. Only report kinds and file names are returned, never their contents.
 public struct DiagnosticScanner {
