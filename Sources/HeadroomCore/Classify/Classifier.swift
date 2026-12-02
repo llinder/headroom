@@ -23,6 +23,11 @@ public struct Classifier: Sendable {
     }
 
     public func ownGroup(_ p: ProcessIdentity) -> WorkloadGroup? {
+        #if os(Linux)
+        // A container's processes run on the host here, and whatever they are (a Go build, kubelet, a shell) their
+        // cost is the container's, as it is inside the VM on macOS.
+        if p.containerized { return .containers }
+        #endif
         // proc_name truncates to 31 characters, so the executable's basename is the reliable name.
         let name = p.path.isEmpty ? p.name : String(p.path.split(separator: "/", omittingEmptySubsequences: true).last ?? Substring(p.name))
         for m in matchers {
