@@ -1,4 +1,8 @@
+#if canImport(Darwin)
 import Darwin
+#else
+import Glibc
+#endif
 import Foundation
 
 public enum PressureLevel: Int, Sendable {
@@ -81,6 +85,7 @@ public struct MemoryReading: Sendable, Equatable {
     }
 }
 
+#if os(macOS)
 public struct MemorySampler {
     private var previous: VMCounters?
     private let pageSize: UInt64
@@ -196,3 +201,4 @@ public struct MemorySampler {
         return value
     }
 }
+#endif
