@@ -30,6 +30,30 @@ public enum Command: Equatable {
     case help
 }
 
+#if os(Linux)
+let usageText = """
+    usage: headroom [command]
+
+      top                        live terminal view (default)
+      status                     recorder health and coverage
+      tag <text>                 mark the current moment
+      report [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--machine ID] [--out FILE]
+      install [--agents]         install the systemd user unit (and agent hooks)
+      uninstall                  remove the systemd user unit
+      leftovers [--json] [--kept] containers left running after their work ended
+      keep <name> [--for 8h|7d]  stop flagging a leftover
+      unkeep <name>              flag it again
+      keeps                      list keep-list entries
+      statusline [--format FMT] [--no-color] [--quiet]
+      agent-hook <tool>          hook entry point for agent tools
+      agent-hook pretool <tool>  pre-command advice hook for agent tools
+      hook zsh                   print the zsh preexec/precmd snippet
+      mcp                        read-only MCP server on stdio, for agents
+      record-command <exe> <seconds>
+      version
+      help
+    """
+#else
 let usageText = """
     usage: headroom [command]
 
@@ -52,6 +76,7 @@ let usageText = """
       version
       help
     """
+#endif
 
 public func parse(_ args: [String]) throws(UsageError) -> Command {
     var rest = Array(args.dropFirst())
@@ -265,15 +290,30 @@ func run(_ args: [String], out: (String) -> Void, err: (String) -> Void) -> Int3
             err("headroom: cannot locate the running executable")
             return 1
         }
+        #if os(Linux)
+        return Install.run(
+            agents: agents, home: FileManager.default.homeDirectoryForCurrentUser,
+            sourceDir: executable.resolvingSymlinksInPath().deletingLastPathComponent(),
+            user: Install.userName(uid: getuid()),
+            lingerDirectory: URL(filePath: "/var/lib/systemd/linger", directoryHint: .isDirectory), now: Date(),
+            systemctl: Install.systemctl, runner: Install.runProcess, find: Install.which, out: out, err: err)
+        #else
         return Install.run(
             agents: agents, home: FileManager.default.homeDirectoryForCurrentUser,
             sourceDir: executable.resolvingSymlinksInPath().deletingLastPathComponent(), uid: getuid(), now: Date(),
             launchctl: Install.launchctl, runner: Install.runProcess, find: Install.which, out: out, err: err)
+        #endif
     case .uninstall:
+        #if os(Linux)
+        return Install.uninstall(
+            home: FileManager.default.homeDirectoryForCurrentUser, dataDirectory: Paths.standard().root, now: Date(),
+            systemctl: Install.systemctl, runner: Install.runProcess, find: Install.which, out: out, err: err)
+        #else
         return Install.uninstall(
             home: FileManager.default.homeDirectoryForCurrentUser, dataDirectory: Paths.standard().root, uid: getuid(),
             now: Date(), launchctl: Install.launchctl, runner: Install.runProcess, find: Install.which, out: out,
             err: err)
+        #endif
     case let .statusline(format, color, quiet):
         out(StatusLine.render(template: format ?? StatusLineFormatter.defaultTemplate, color: color, quiet: quiet))
         return 0

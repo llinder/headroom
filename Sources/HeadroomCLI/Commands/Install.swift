@@ -1,5 +1,6 @@
 import Foundation
 
+#if os(macOS)
 enum LaunchAgent {
     static let label = "io.github.llinder.headroom"
 
@@ -18,6 +19,7 @@ enum LaunchAgent {
         return try PropertyListSerialization.data(fromPropertyList: dict, format: .xml, options: 0)
     }
 }
+#endif
 
 struct HookConfigError: Error, Equatable {
     let message: String
@@ -147,6 +149,7 @@ enum HookConfig {
 enum Install {
     private static let hookEvents = ["SessionStart", "PreToolUse"]
     private static let binaries = ["headroom", "headroomd"]
+    #if os(macOS)
     private static let bootstrapAttempts = 5
 
     static func launchctl(_ arguments: [String]) -> Int32 {
@@ -159,14 +162,17 @@ enum Install {
         process.waitUntilExit()
         return process.terminationStatus
     }
+    #endif
 
     private static func hookFiles(home: URL) -> [(url: URL, tool: String)] {
         [(home.appending(path: ".claude/settings.json"), "claude"), (home.appending(path: ".codex/hooks.json"), "codex")]
     }
 
+    #if os(macOS)
     private static func plistURL(home: URL) -> URL {
         home.appending(path: "Library/LaunchAgents/\(LaunchAgent.label).plist")
     }
+    #endif
 
     typealias Runner = ([String]) -> (status: Int32, stdout: String)
 
@@ -240,6 +246,7 @@ enum Install {
         }
     }
 
+    #if os(macOS)
     static func run(
         agents: Bool, home: URL, sourceDir: URL, uid: UInt32, now: Date, launchctl: ([String]) -> Int32,
         sleep: (TimeInterval) -> Void = { Thread.sleep(forTimeInterval: $0) }, runner: Runner,
@@ -326,6 +333,7 @@ enum Install {
         out("data kept at \(dataDirectory.path)")
         return 0
     }
+    #endif
 
     /// Backs up the original and writes only when the content changes. Only a missing file counts as empty: an
     /// unreadable or unparseable one is reported and left alone. Symlinks are resolved so the link survives the write.
@@ -408,3 +416,168 @@ enum Install {
         }
     }
 }
+
+#if os(Linux)
+/// The systemd user unit that runs the recorder, the counterpart of the macOS LaunchAgent.
+enum SystemdUnit {
+    static let name = "headroomd.service"
+
+    /// Restart=always with a 10 s delay matches launchd's KeepAlive and its restart throttle; Nice and the idle I/O
+    /// class stand in for ProcessType Background and LowPriorityIO. The journal collects the recorder's log.
+    static func contents(binary: String) -> String {
+        """
+        [Unit]
+        Description=headroom recorder
+        Documentation=https://github.com/llinder/headroom
+
+        [Service]
+        ExecStart=\(quoted(binary))
+        Restart=always
+        RestartSec=10
+        Nice=10
+        IOSchedulingClass=idle
+
+        [Install]
+        WantedBy=default.target
+
+        """
+    }
+
+    /// A unit file treats `%` as a specifier and splits ExecStart on spaces, so the path is escaped and quoted.
+    static func quoted(_ path: String) -> String {
+        let escaped = path.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+            .replacingOccurrences(of: "%", with: "%%")
+        return "\"\(escaped)\""
+    }
+
+    static func url(home: URL) -> URL {
+        home.appending(path: ".config/systemd/user/\(name)")
+    }
+}
+
+extension Install {
+    /// Runs `systemctl --user` with the given arguments. Its stderr is kept, except for `disable`, where a unit
+    /// that was never installed is the expected case.
+    static func systemctl(_ arguments: [String]) -> Int32 {
+        guard let executable = which("systemctl") else { return 127 }
+        let process = Process()
+        process.executableURL = URL(filePath: executable)
+        process.arguments = ["--user"] + arguments
+        if arguments.first == "disable" { process.standardError = FileHandle.nullDevice }
+        process.standardInput = FileHandle.nullDevice
+        guard (try? process.run()) != nil else { return 127 }
+        process.waitUntilExit()
+        return process.terminationStatus
+    }
+
+    /// The login name for the linger hint, which is what `loginctl enable-linger` takes.
+    static func userName(uid: UInt32) -> String {
+        guard let entry = getpwuid(uid), let name = entry.pointee.pw_name else { return String(uid) }
+        return String(cString: name)
+    }
+
+    private static func lingerHint(user: String) -> String {
+        "`loginctl enable-linger \(user)` starts it at boot and keeps it running after you log out (it may need sudo)"
+    }
+
+    /// Without linger the user manager, and the recorder with it, stops when the last session ends: on a server
+    /// reached over ssh that is the end of every session.
+    static func run(
+        agents: Bool, home: URL, sourceDir: URL, user: String, lingerDirectory: URL, now: Date,
+        systemctl: ([String]) -> Int32, runner: Runner, find: (String) -> String?, out: (String) -> Void,
+        err: (String) -> Void
+    ) -> Int32 {
+        let fm = FileManager.default
+        let bin = home.appending(path: ".local/bin")
+        let unit = SystemdUnit.url(home: home)
+        do {
+            for name in binaries where !fm.isReadableFile(atPath: sourceDir.appending(path: name).path) {
+                err("install failed: \(sourceDir.appending(path: name).path) not found")
+                return 1
+            }
+            try fm.createDirectory(at: bin, withIntermediateDirectories: true)
+            for name in binaries {
+                try replace(bin.appending(path: name), withCopyOf: sourceDir.appending(path: name))
+            }
+            try fm.createDirectory(at: unit.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data(SystemdUnit.contents(binary: bin.appending(path: "headroomd").path).utf8).write(to: unit, options: .atomic)
+        } catch {
+            err("install failed: \(error.localizedDescription)")
+            return 1
+        }
+
+        let reload = systemctl(["daemon-reload"])
+        guard reload == 0 else {
+            err(
+                """
+                headroom: no systemd user manager answered (systemctl --user daemon-reload exited \(reload)), so the \
+                recorder isn't running. The unit is at \(unit.path).
+                \(lingerHint(user: user)); then run: systemctl --user enable --now \(SystemdUnit.name)
+                """)
+            return 1
+        }
+        // restart, not start: a reinstall must pick up the new binary.
+        for command in [["enable", SystemdUnit.name], ["restart", SystemdUnit.name]] {
+            let status = systemctl(command)
+            guard status == 0 else {
+                err("systemctl --user \(command.joined(separator: " ")) failed with status \(status)")
+                return 1
+            }
+        }
+        out("installed \(bin.path) and started \(SystemdUnit.name)")
+        if !fm.fileExists(atPath: lingerDirectory.appending(path: user).path) {
+            out("linger is off, so the recorder stops when your last session ends; \(lingerHint(user: user))")
+        }
+
+        guard agents else { return 0 }
+        let exe = bin.appending(path: "headroom").path
+        for (file, tool) in hookFiles(home: home) where fm.fileExists(atPath: file.deletingLastPathComponent().path) {
+            let written = update(file, now: now, out: out, err: err) {
+                let session = try HookConfig.merged(
+                    $0, event: "SessionStart", matcher: nil, command: "\(exe) agent-hook \(tool)")
+                return try HookConfig.merged(
+                    session, event: "PreToolUse", matcher: "Bash", command: "\(exe) agent-hook pretool \(tool)")
+            }
+            if tool == "codex", written { out("codex: approve the new headroom hooks when Codex asks you to trust them") }
+        }
+        mcpRegister(exe: exe, runner: runner, find: find, out: out, err: err)
+        out(
+            """
+            status line: ccstatusline custom command: \(exe) statusline
+            or Claude Code: "statusLine": {"type":"command","command":"\(exe) statusline"}
+            """)
+        return 0
+    }
+
+    static func uninstall(
+        home: URL, dataDirectory: URL, now: Date, systemctl: ([String]) -> Int32, runner: Runner,
+        find: (String) -> String?, out: (String) -> Void, err: (String) -> Void
+    ) -> Int32 {
+        let fm = FileManager.default
+        _ = systemctl(["disable", "--now", SystemdUnit.name])
+        let targets = [SystemdUnit.url(home: home)] + binaries.map { home.appending(path: ".local/bin/\($0)") }
+        for target in targets where fm.fileExists(atPath: target.path) {
+            do {
+                try fm.removeItem(at: target)
+            } catch {
+                err("could not remove \(target.path): \(error.localizedDescription)")
+            }
+        }
+        _ = systemctl(["daemon-reload"])
+        for (file, _) in hookFiles(home: home) where fm.fileExists(atPath: file.path) {
+            update(file, now: now, out: out, err: err) { data in
+                guard let data, hookEvents.contains(where: { HookConfig.contains(data, event: $0) }) else { return nil }
+                return try HookConfig.removed(data)
+            }
+        }
+        // Failures are ignored: the usual one is that headroom was never registered with that CLI.
+        for tool in ["claude", "codex"] {
+            guard let cli = find(tool) else { continue }
+            _ = runner(mcpRemove(tool: tool, cli: cli))
+        }
+        out("uninstalled \(SystemdUnit.name)")
+        out("data kept at \(dataDirectory.path)")
+        return 0
+    }
+}
+#endif

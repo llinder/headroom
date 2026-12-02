@@ -58,6 +58,14 @@ enum Report {
             return 1
         }
 
+        #if os(Linux)
+        // The PDF is drawn with CoreGraphics and CoreText. The data is complete, so a Mac can render it.
+        _ = model
+        err(
+            "headroom: the PDF report needs macOS; copy \(paths.database.path) to a Mac and run "
+                + "`HEADROOM_ROOT=<its folder> headroom report --machine \(current.machineId.prefix(8))` there")
+        return 1
+        #else
         let url = URL(filePath: file ?? defaultFileName(now: now, calendar: calendar))
         do {
             try PDFReport.render(model, to: url)
@@ -69,6 +77,7 @@ enum Report {
         }
         out("wrote \(url.path)")
         return 0
+        #endif
     }
 
     /// `since` and `until` are whole local days and both are included; the end is the midnight after `until`.
