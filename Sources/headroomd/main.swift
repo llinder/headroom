@@ -1,6 +1,8 @@
 import Foundation
 import HeadroomCore
+#if canImport(os)
 import os
+#endif
 
 MainActor.assumeIsolated {
     do {

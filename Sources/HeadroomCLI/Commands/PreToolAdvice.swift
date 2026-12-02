@@ -1,4 +1,8 @@
+#if canImport(Darwin)
 import Darwin
+#else
+import Glibc
+#endif
 import Foundation
 import HeadroomCore
 
@@ -126,7 +130,11 @@ enum PreToolAdvice {
             guard validKey(key) else { return false }
             var st = stat()
             guard stat(directory.appending(path: key).path, &st) == 0 else { return true }
+            #if os(Linux)
+            let mtime = Double(st.st_mtim.tv_sec) + Double(st.st_mtim.tv_nsec) / 1e9
+            #else
             let mtime = Double(st.st_mtimespec.tv_sec) + Double(st.st_mtimespec.tv_nsec) / 1e9
+            #endif
             return now - mtime >= Double(minutes) * 60
         }
 
@@ -138,7 +146,11 @@ enum PreToolAdvice {
             guard fd >= 0 else { return }
             close(fd)
             let whole = now.rounded(.down)
+            #if os(Linux)
+            let t = timeval(tv_sec: Int(whole), tv_usec: Int((now - whole) * 1e6))
+            #else
             let t = timeval(tv_sec: Int(whole), tv_usec: Int32((now - whole) * 1e6))
+            #endif
             var times = [t, t]
             utimes(path, &times)
         }

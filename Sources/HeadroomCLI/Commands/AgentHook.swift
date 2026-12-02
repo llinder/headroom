@@ -1,4 +1,8 @@
+#if canImport(Darwin)
 import Darwin
+#else
+import Glibc
+#endif
 import Foundation
 import HeadroomCore
 
@@ -126,6 +130,18 @@ public enum AgentHook {
     /// A byte search over the raw input, so a stale snapshot only pays for JSON decoding when the command
     /// could start a container.
     private static func mentionsContainerTool(_ raw: Data) -> Bool {
+        #if os(Linux)
+        // glibc declares memmem's pointers non-null.
+        raw.withUnsafeBytes { bytes in
+            guard let haystack = bytes.baseAddress else { return false }
+            return containerWords.contains { word in
+                word.utf8CString.withUnsafeBufferPointer {
+                    guard let needle = $0.baseAddress else { return false }
+                    return memmem(haystack, bytes.count, needle, $0.count - 1) != nil
+                }
+            }
+        }
+        #else
         raw.withUnsafeBytes { bytes in
             containerWords.contains { word in
                 word.utf8CString.withUnsafeBufferPointer {
@@ -133,6 +149,7 @@ public enum AgentHook {
                 }
             }
         }
+        #endif
     }
 
     static func record(
