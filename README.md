@@ -18,7 +18,8 @@ segment for AI coding agents. It tracks agent sessions, measures what each one
 costs the machine, and reports how many agents the machine can carry at once.
 
 Native Swift, Apple frameworks only, no third-party dependencies, no network
-use. Requires macOS 15 or later on Apple Silicon and Swift 6.1 or later.
+use. Requires macOS 15 or later on Apple Silicon and Swift 6.1 or later. It also
+runs on Linux, with a few differences: see [Linux](#linux).
 
 ## What `headroom top` looks like
 
@@ -87,6 +88,123 @@ unchanged. It **never** touches `statusLine`.
 The `SessionStart` hook only adds labels (session id, model) to agent runs. Runs
 are detected from the process tree, so tracking works without it. Both hooks
 always exit 0 and never fail an agent's action.
+
+## Linux
+
+The recorder, `top`, `status`, the status line, the agent hooks, leftovers and
+the MCP server work on Linux as they do on macOS. The PDF `report` needs macOS
+(see [Differences](#differences-from-macos)). It is developed on Ubuntu 24.04 on
+arm64.
+
+### Requirements
+
+- **To build:** Swift 6.1 or later (a swift.org toolchain or the official
+  `swift:*-noble` image) and the SQLite headers (`apt install libsqlite3-dev`).
+- **To run:** glibc and `libsqlite3-0`, which stock Ubuntu has. `make build`
+  links the Swift runtime and Foundation into the binaries (`--static-swift-stdlib`),
+  so the machine that runs them needs no Swift toolchain. The binaries are about
+  75 MB each, mostly Unicode data; loading the runtime as shared libraries
+  instead would cost about 4 ms at every start, most of the status line's 5 ms
+  budget.
+- **A systemd user manager** (`systemctl --user` works in your session) to keep
+  the recorder running. Ordinary logins on Ubuntu have one; containers usually
+  don't.
+- **Pressure stall information** (`/proc/pressure`, kernel 4.20 or later, on by
+  default in Ubuntu) for the memory and CPU pressure levels. Without it, memory
+  pressure falls back to available memory.
+
+### Install
+
+```sh
+make install                                  # recorder only
+make build && .build/release/headroom install --agents   # recorder and agent hooks
+```
+
+`install` copies `headroom` and `headroomd` to `~/.local/bin`, writes the
+systemd user unit `~/.config/systemd/user/headroomd.service`, then runs
+`systemctl --user daemon-reload`, `enable` and `restart`. Running it again
+upgrades in place. `--agents` adds the same hooks and MCP registration as on
+macOS (see [Agent hooks](#agent-hooks)), pointing at `~/.local/bin/headroom`.
+The binaries are self-contained, so you can also build on one machine, copy the
+two files to another of the same architecture, and run `./headroom install`
+there.
+
+A user manager stops when your last session ends, and the recorder with it.
+On a machine you reach over ssh that is every time you log out, so `install`
+says when linger is off. Turn it on once:
+
+```sh
+loginctl enable-linger "$USER"    # may need sudo
+```
+
+When no user manager answers (in a container, or `systemctl` is missing),
+`install` still writes the binaries and the unit, says the recorder isn't
+running and exits 1, without installing hooks. Enable linger, then run
+`systemctl --user enable --now headroomd.service`.
+
+### The systemd unit
+
+```ini
+[Unit]
+Description=headroom recorder
+Documentation=https://github.com/llinder/headroom
+
+[Service]
+ExecStart="/home/you/.local/bin/headroomd"
+Restart=always
+RestartSec=10
+Nice=10
+IOSchedulingClass=idle
+
+[Install]
+WantedBy=default.target
+```
+
+`Restart=always` with a 10 s delay stands in for launchd's `KeepAlive`, and
+`Nice=10` with the idle I/O class for its background process type and
+low-priority I/O. The recorder logs to the journal, each line with its syslog
+priority, so you can filter by level:
+
+```sh
+systemctl --user status headroomd
+journalctl --user -u headroomd -p warning
+systemctl --user restart headroomd     # after editing groups.json or config.json
+```
+
+The recorder doesn't read your shell profile. To point it at a Docker engine
+through `DOCKER_HOST`, run
+`systemctl --user set-environment DOCKER_HOST=unix:///path/to/docker.sock` and
+restart it. To reach `/var/run/docker.sock` you must be in the `docker` group.
+
+Data lives in `~/.local/share/headroom/` (`$XDG_DATA_HOME/headroom` when that is
+set) instead of `~/Library/Application Support/headroom/`; `HEADROOM_ROOT` still
+overrides it.
+
+### Differences from macOS
+
+| | macOS | Linux |
+| --- | --- | --- |
+| Memory pressure | the kernel's memory-pressure level | PSI: **warn** when some task stalled on memory for at least 10% of the last 10 s (`some avg10 >= 10`), **critical** when every non-idle task did (`full avg10 >= 10`). Without PSI: under 10% of RAM available is warn, under 5% critical |
+| CPU saturated | busy or load average past the configured limit | the same, plus CPU pressure `some avg10 >= 80`. Load average on Linux also counts tasks waiting on I/O |
+| Memory breakdown | app, wired, compressed | used is total minus `MemAvailable`, as `free` reports it; wired is unreclaimable kernel memory (slab, stacks, page tables); compressed is zswap |
+| Battery | IOKit power sources | `/sys/class/power_supply`. VMs and servers have no battery, and the status line drops the battery segment |
+| Thermal | thermal state | always nominal: Linux has no portable throttling signal |
+| Sleep and gaps | power notifications | `CLOCK_BOOTTIME` against `CLOCK_MONOTONIC` every 2 s. A suspend is a sleep. A wall clock stepped forward by 10 s or more, or a VM paused for 10 s or more, is recorded as a gap |
+| Processes | libproc | `/proc`. Disk I/O is attributed only to your own processes, because other users' `/proc/<pid>/io` is unreadable. Processes inside Docker, Kind, Podman or LXC containers count as **containers** (by cgroup); kernel threads count as system |
+| Built-in groups | macOS apps | Linux names: `dockerd`, `containerd-shim*`, `kind`, `podman`, `qemu-*`; `claude`, `codex` and their npm installs; VS Code and Cursor servers; Chrome, Chromium, Firefox, Brave; Slack, Zoom, Teams, Discord. The remainder is called "Linux system" |
+| Crash and jetsam reports | scanned | not available |
+| `report` | PDF | needs PDFKit: copy `headroom.db` to a Mac and run `HEADROOM_ROOT=<its folder> headroom report --machine <id>` there; `headroom report` on Linux prints the exact command |
+
+### Uninstall on Linux
+
+```sh
+headroom uninstall
+```
+
+Disables and stops the unit, deletes the unit file and both binaries, reloads the
+user manager, and removes the hooks and MCP registration as on macOS. Your data in
+`~/.local/share/headroom/` is kept. Linger is left as it is; run
+`loginctl disable-linger "$USER"` if you turned it on only for headroom.
 
 ## Advice for agents
 
