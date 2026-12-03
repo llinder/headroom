@@ -504,8 +504,10 @@ enum SystemdUnit {
             let unit = url(configHome: configHome).standardizedFileURL
             if !candidates.contains(where: { $0.path == unit.path }) { candidates.append(unit) }
         }
-        let query = systemctl(["show", "-p", "UnitPath", "--value"])
-        let unitPath = query.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Not `--value`, which systemd before 230 rejects: the query would fail there and pass for no manager.
+        let query = systemctl(["show", "-p", "UnitPath"])
+        let line = query.stdout.split(separator: "\n").first { $0.hasPrefix("UnitPath=") }
+        let unitPath = line.map { $0.dropFirst("UnitPath=".count).trimmingCharacters(in: .whitespaces) } ?? ""
         guard query.status == 0, !unitPath.isEmpty else {
             return Placement(choice: .unconfirmed(candidates[0]), candidates: candidates)
         }

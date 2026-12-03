@@ -655,7 +655,7 @@ private final class Home {
     /// pam_env or a `user@.service` drop-in does (S4).
     private enum Systemd255 {
         static let unitPath = """
-            /home/ubuntu/.config/systemd/user.control /run/user/1000/systemd/user.control /run/user/1000/systemd/transient /run/user/1000/systemd/generator.early /home/ubuntu/.config/systemd/user /etc/xdg/systemd/user /etc/systemd/user /run/user/1000/systemd/user /run/systemd/user /run/user/1000/systemd/generator /home/ubuntu/.local/share/systemd/user /usr/local/share/systemd/user /usr/share/systemd/user /usr/local/lib/systemd/user /usr/lib/systemd/user /run/user/1000/systemd/generator.late
+            UnitPath=/home/ubuntu/.config/systemd/user.control /run/user/1000/systemd/user.control /run/user/1000/systemd/transient /run/user/1000/systemd/generator.early /home/ubuntu/.config/systemd/user /etc/xdg/systemd/user /etc/systemd/user /run/user/1000/systemd/user /run/systemd/user /run/user/1000/systemd/generator /home/ubuntu/.local/share/systemd/user /usr/local/share/systemd/user /usr/share/systemd/user /usr/local/lib/systemd/user /usr/lib/systemd/user /run/user/1000/systemd/generator.late
 
             """
         static let environment = """
@@ -670,7 +670,7 @@ private final class Home {
             """
         static let environmentD = environment + "XDG_CONFIG_HOME=/home/ubuntu/cfg\n"
         static let managerUnitPath = """
-            /home/ubuntu/mgr/systemd/user.control /run/user/1000/systemd/user.control /run/user/1000/systemd/transient /run/user/1000/systemd/generator.early /home/ubuntu/mgr/systemd/user /etc/xdg/systemd/user /etc/systemd/user /run/user/1000/systemd/user /run/systemd/user /run/user/1000/systemd/generator /home/ubuntu/.local/share/systemd/user /usr/local/share/systemd/user /usr/share/systemd/user /usr/local/lib/systemd/user /usr/lib/systemd/user /run/user/1000/systemd/generator.late
+            UnitPath=/home/ubuntu/mgr/systemd/user.control /run/user/1000/systemd/user.control /run/user/1000/systemd/transient /run/user/1000/systemd/generator.early /home/ubuntu/mgr/systemd/user /etc/xdg/systemd/user /etc/systemd/user /run/user/1000/systemd/user /run/systemd/user /run/user/1000/systemd/generator /home/ubuntu/.local/share/systemd/user /usr/local/share/systemd/user /usr/share/systemd/user /usr/local/lib/systemd/user /usr/lib/systemd/user /run/user/1000/systemd/generator.late
 
             """
         static let managerEnvironment = """
@@ -708,7 +708,7 @@ private final class Home {
             ) { args in
                 queries.append(args)
                 switch args {
-                case ["show", "-p", "UnitPath", "--value"]: return unitPath
+                case ["show", "-p", "UnitPath"]: return unitPath
                 case ["show-environment"]: return environment
                 default: return (1, "")
                 }
@@ -724,7 +724,7 @@ private final class Home {
         let plain = place(unitPath: (0, Systemd255.unitPath), environment: (0, Systemd255.environment))
         #expect(plain.choice == "listed \(dotConfig)")
         #expect(plain.stale.isEmpty)
-        #expect(queries == [["show-environment"], ["show", "-p", "UnitPath", "--value"]])
+        #expect(queries == [["show-environment"], ["show", "-p", "UnitPath"]])
 
         let shellOnly = place(
             shell: ["XDG_CONFIG_HOME": "/home/ubuntu/cfg"], unitPath: (0, Systemd255.unitPath),
@@ -754,20 +754,24 @@ private final class Home {
             place(unitPath: (1, Systemd255.unitPath), environment: (0, Systemd255.environment)).choice
                 == "unconfirmed \(dotConfig)", "a failed query's output isn't trusted")
         #expect(
-            place(unitPath: (0, "\n"), environment: (0, Systemd255.environment)).choice == "unconfirmed \(dotConfig)")
+            place(unitPath: (0, "UnitPath=\n"), environment: (0, Systemd255.environment)).choice == "unconfirmed \(dotConfig)")
+        #expect(
+            place(unitPath: (0, String(Systemd255.unitPath.dropFirst("UnitPath=".count))), environment: (0, Systemd255.environment))
+                .choice == "unconfirmed \(dotConfig)", "only the UnitPath= line is the search path")
         #expect(
             place(unitPath: (0, Systemd255.managerUnitPath), environment: (1, Systemd255.managerEnvironment)).choice
-                == "unlisted \(Systemd255.managerUnitPath.dropLast())", "nor is a failed show-environment's")
+                == "unlisted \(Systemd255.managerUnitPath.dropFirst("UnitPath=".count).dropLast())",
+                "nor is a failed show-environment's")
 
         #expect(
-            place(unitPath: (0, "/opt/units\n"), environment: (0, Systemd255.managerEnvironment)).choice
+            place(unitPath: (0, "UnitPath=/opt/units\n"), environment: (0, Systemd255.managerEnvironment)).choice
                 == "unlisted /opt/units", "SYSTEMD_UNIT_PATH replaced the search path: nowhere to put the unit")
-        #expect(place(unitPath: (0, "/opt/units\n"), environment: down).stale.isEmpty)
+        #expect(place(unitPath: (0, "UnitPath=/opt/units\n"), environment: down).stale.isEmpty)
         #expect(
-            place(unitPath: (0, "/home/ubuntu/.config/systemd/user.control /usr/lib/systemd/user\n"), environment: down)
+            place(unitPath: (0, "UnitPath=/home/ubuntu/.config/systemd/user.control /usr/lib/systemd/user\n"), environment: down)
                 .choice.hasPrefix("unlisted"), "user.control is another directory")
         let spaced = place(
-            unitPath: (0, "/home/ubuntu/my cfg/systemd/user /usr/lib/systemd/user\n"),
+            unitPath: (0, "UnitPath=/home/ubuntu/my cfg/systemd/user /usr/lib/systemd/user\n"),
             environment: (0, "XDG_CONFIG_HOME=$'/home/ubuntu/my cfg'\n"))
         #expect(spaced.choice == "listed /home/ubuntu/my cfg/systemd/user/headroomd.service")
 
@@ -796,7 +800,7 @@ private final class Home {
         let placed = SystemdUnit.placement(home: linked, shellEnvironment: [:]) { args in
             args == ["show-environment"]
                 ? (0, "HOME=\(real.path)\n")
-                : (0, "\(real.path)/.config/systemd/user.control \(real.path)/.config/systemd/user /usr/lib/systemd/user\n")
+                : (0, "UnitPath=\(real.path)/.config/systemd/user.control \(real.path)/.config/systemd/user /usr/lib/systemd/user\n")
         }
         #expect(Self.described(placed.choice) == "listed \(linked.path)/.config/systemd/user/headroomd.service")
     }
@@ -843,7 +847,7 @@ private final class Home {
         h.placementOverride = SystemdUnit.placement(home: h.home, shellEnvironment: [:]) { args in
             args == ["show-environment"]
                 ? (0, "HOME=\(h.home.path)\nXDG_CONFIG_HOME=\(mgr.path)\n")
-                : (0, "\(mgr.path)/systemd/user.control \(mgr.path)/systemd/user /usr/lib/systemd/user\n")
+                : (0, "UnitPath=\(mgr.path)/systemd/user.control \(mgr.path)/systemd/user /usr/lib/systemd/user\n")
         }
         #expect(h.placement.stale.map(\.path) == [mgrUnit.path], "the same file, under the manager's name for it")
         let (code, _, err) = h.install(agents: false)
@@ -882,7 +886,7 @@ private final class Home {
         let h = try Home()
         let fm = FileManager.default
         h.placementOverride = SystemdUnit.placement(home: h.home, shellEnvironment: [:]) { args in
-            args == ["show-environment"] ? (0, "HOME=\(h.home.path)\n") : (0, "/opt/units\n")
+            args == ["show-environment"] ? (0, "HOME=\(h.home.path)\n") : (0, "UnitPath=/opt/units\n")
         }
         let (code, _, err) = h.install(agents: false)
         #expect(code == 1)
