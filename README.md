@@ -151,7 +151,9 @@ Description=headroom recorder
 Documentation=https://github.com/llinder/headroom
 
 [Service]
+Type=exec
 ExecStart="/home/you/.local/bin/headroomd"
+Environment="HEADROOM_ROOT=/home/you/.local/share/headroom"
 Restart=always
 RestartSec=10
 Nice=10
@@ -161,7 +163,8 @@ IOSchedulingClass=idle
 WantedBy=default.target
 ```
 
-`Restart=always` with a 10 s delay stands in for launchd's `KeepAlive`, and
+`Type=exec` makes `systemctl restart` fail, and `install` with it, when the
+binary can't be started. `Restart=always` with a 10 s delay stands in for launchd's `KeepAlive`, and
 `Nice=10` with the idle I/O class for its background process type and
 low-priority I/O. The recorder logs to the journal, each line with its syslog
 priority, so you can filter by level:

@@ -621,6 +621,7 @@ private final class Home {
         let unit = SystemdUnit.contents(binary: "/home/u/.local/bin/headroomd", dataDirectory: "/home/u/data/headroom")
         #expect(unit.contains("ExecStart=\"/home/u/.local/bin/headroomd\"\n"))
         #expect(unit.contains("Environment=\"HEADROOM_ROOT=/home/u/data/headroom\"\n"))
+        #expect(unit.contains("Type=exec\n"), "a binary that can't start fails the restart")
         #expect(unit.contains("Restart=always\n"))
         #expect(unit.contains("RestartSec=10\n"))
         #expect(unit.contains("WantedBy=default.target\n"))

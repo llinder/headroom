@@ -424,6 +424,8 @@ enum SystemdUnit {
 
     /// Restart=always with a 10 s delay matches launchd's KeepAlive and its restart throttle; Nice and the idle I/O
     /// class stand in for ProcessType Background and LowPriorityIO. The journal collects the recorder's log.
+    /// Type=exec (systemd 240 and later) makes `restart` fail when the binary can't be executed, where the default
+    /// Type=simple reports success as soon as it forks.
     ///
     /// The user manager doesn't read shell profiles, so an `XDG_DATA_HOME` or `HEADROOM_ROOT` set there would
     /// never reach the recorder, which would then write where the CLI, status line and hooks don't look. The data
@@ -435,6 +437,7 @@ enum SystemdUnit {
         Documentation=https://github.com/llinder/headroom
 
         [Service]
+        Type=exec
         ExecStart=\(quoted(binary))
         Environment=\(quoted("HEADROOM_ROOT=" + dataDirectory))
         Restart=always
