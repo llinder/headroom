@@ -684,6 +684,12 @@ private final class Home {
             XDG_RUNTIME_DIR=/run/user/1000
 
             """
+        /// A manager started with `XDG_CONFIG_HOME="/home/ubuntu/my cfg"` (E1).
+        static let spacedConfigUnitPath = #"UnitPath="/home/ubuntu/my cfg/systemd/user.control" /run/user/1000/systemd/user.control /run/user/1000/systemd/transient /run/user/1000/systemd/generator.early "/home/ubuntu/my cfg/systemd/user" /etc/xdg/systemd/user /etc/systemd/user /run/user/1000/systemd/user /run/systemd/user /run/user/1000/systemd/generator /home/ubuntu/.local/share/systemd/user /usr/local/share/systemd/user /usr/share/systemd/user /usr/local/lib/systemd/user /usr/lib/systemd/user /run/user/1000/systemd/generator.late"# + "\n"
+        /// Plain managers for users whose passwd home is `/home/sp ace` (E8), `/home/o'neil` and `/home/q"d$`b\s`.
+        static let spacedHomeUnitPath = #"UnitPath="/home/sp ace/.config/systemd/user.control" /run/user/1000/systemd/user.control /run/user/1000/systemd/transient /run/user/1000/systemd/generator.early "/home/sp ace/.config/systemd/user" /etc/xdg/systemd/user /etc/systemd/user /run/user/1000/systemd/user /run/systemd/user /run/user/1000/systemd/generator "/home/sp ace/.local/share/systemd/user" /usr/local/share/systemd/user /usr/share/systemd/user /usr/local/lib/systemd/user /usr/lib/systemd/user /run/user/1000/systemd/generator.late"# + "\n"
+        static let apostropheHomeUnitPath = #"UnitPath="/home/o'neil/.config/systemd/user.control" /run/user/1000/systemd/user.control /run/user/1000/systemd/transient /run/user/1000/systemd/generator.early "/home/o'neil/.config/systemd/user" /etc/xdg/systemd/user /etc/systemd/user /run/user/1000/systemd/user /run/systemd/user /run/user/1000/systemd/generator "/home/o'neil/.local/share/systemd/user" /usr/local/share/systemd/user /usr/share/systemd/user /usr/local/lib/systemd/user /usr/lib/systemd/user /run/user/1000/systemd/generator.late"# + "\n"
+        static let escapedHomeUnitPath = #"UnitPath="/home/q\"d\$\`b\\s/.config/systemd/user.control" /run/user/1000/systemd/user.control /run/user/1000/systemd/transient /run/user/1000/systemd/generator.early "/home/q\"d\$\`b\\s/.config/systemd/user" /etc/xdg/systemd/user /etc/systemd/user /run/user/1000/systemd/user /run/systemd/user /run/user/1000/systemd/generator "/home/q\"d\$\`b\\s/.local/share/systemd/user" /usr/local/share/systemd/user /usr/share/systemd/user /usr/local/lib/systemd/user /usr/lib/systemd/user /run/user/1000/systemd/generator.late"# + "\n"
     }
 
     private static func described(_ choice: SystemdUnit.Choice) -> String {
@@ -770,10 +776,6 @@ private final class Home {
         #expect(
             place(unitPath: (0, "UnitPath=/home/ubuntu/.config/systemd/user.control /usr/lib/systemd/user\n"), environment: down)
                 .choice.hasPrefix("unlisted"), "user.control is another directory")
-        let spaced = place(
-            unitPath: (0, "UnitPath=/home/ubuntu/my cfg/systemd/user /usr/lib/systemd/user\n"),
-            environment: (0, "XDG_CONFIG_HOME=$'/home/ubuntu/my cfg'\n"))
-        #expect(spaced.choice == "listed /home/ubuntu/my cfg/systemd/user/headroomd.service")
 
         func candidates(_ environment: String, shell: [String: String] = [:]) -> [String] {
             place(shell: shell, unitPath: (0, Systemd255.unitPath), environment: (0, environment)).candidates
@@ -787,6 +789,44 @@ private final class Home {
         #expect(
             candidates("XDG_CONFIG_HOME=/home/ubuntu/.config\n", shell: ["XDG_CONFIG_HOME": "/home/ubuntu/.config/"])
                 == [dotConfig], "one place is one candidate")
+    }
+
+    /// systemd 255 quotes a `UnitPath` entry with a space or a shell-special character in it, and backslash-escapes
+    /// `"`, `\`, `` ` `` and `$` inside. A home or `XDG_CONFIG_HOME` holding one still gets the unit (E1, E8).
+    @Test func quotedUnitPathEntriesAreMatched() {
+        func place(home: String, unitPath: String, environment: String) -> String {
+            let placed = SystemdUnit.placement(
+                home: URL(filePath: home, directoryHint: .isDirectory), shellEnvironment: [:]
+            ) { args in args == ["show-environment"] ? (0, environment) : (0, unitPath) }
+            return Self.described(placed.choice)
+        }
+        #expect(
+            place(
+                home: "/home/ubuntu", unitPath: Systemd255.spacedConfigUnitPath,
+                environment: "HOME=/home/ubuntu\nXDG_CONFIG_HOME=$'/home/ubuntu/my cfg'\n")
+                == "listed /home/ubuntu/my cfg/systemd/user/headroomd.service")
+        #expect(
+            place(home: "/home/sp ace", unitPath: Systemd255.spacedHomeUnitPath, environment: "HOME=$'/home/sp ace'\n")
+                == "listed /home/sp ace/.config/systemd/user/headroomd.service")
+        #expect(
+            place(home: "/home/o'neil", unitPath: Systemd255.apostropheHomeUnitPath, environment: #"HOME=$'/home/o\'neil'"#)
+                == "listed /home/o'neil/.config/systemd/user/headroomd.service")
+        #expect(
+            place(home: #"/home/q"d$`b\s"#, unitPath: Systemd255.escapedHomeUnitPath, environment: "")
+                == #"listed /home/q"d$`b\s/.config/systemd/user/headroomd.service"#)
+
+        #expect(
+            place(
+                home: "/home/ubuntu", unitPath: "UnitPath=/home/ubuntu/my cfg/systemd/user /usr/lib/systemd/user\n",
+                environment: "XDG_CONFIG_HOME=/home/ubuntu/my cfg\n")
+                == "listed /home/ubuntu/my cfg/systemd/user/headroomd.service", "a version that prints entries raw")
+        #expect(
+            place(
+                home: "/home/ubuntu", unitPath: #"UnitPath="/srv/a /home/ubuntu/.config/systemd/user b" /usr/lib/systemd/user"#,
+                environment: "HOME=/home/ubuntu\n"
+            ).hasPrefix("unlisted"), "a directory named inside a quoted entry is not an entry")
+        #expect(SystemdUnit.unitPathEntries(#""/a\001b/systemd/user" "/c d" /e"#) == ["/c d", "/e"])
+        #expect(SystemdUnit.unitPathEntries(#"/a "/b c"#) == ["/a"], "an unterminated entry is dropped")
     }
 
     /// `/home` linked to `/var/home` (Fedora Silverblue): the manager lists the resolved path, the shell's home is the

@@ -517,14 +517,51 @@ enum SystemdUnit {
         return Placement(choice: .listed(unit), candidates: candidates)
     }
 
-    /// `systemctl show` prints `UnitPath` space-separated and unquoted, so a directory is matched as a whole entry,
-    /// which also finds one with a space in its name. A symlink on either side (`~/.config` linked into a dotfiles
-    /// directory, `/home` linked to `/var/home`) is resolved before entries are compared.
+    /// A directory is matched as a whole entry of `UnitPath`. A symlink on either side (`~/.config` linked into a
+    /// dotfiles directory, `/home` linked to `/var/home`) is resolved before entries are compared.
     static func isListed(_ directory: URL, in unitPath: String) -> Bool {
         let path = directory.standardizedFileURL.path
-        if (" " + unitPath + " ").contains(" " + path + " ") { return true }
+        let entries = unitPathEntries(unitPath)
+        if entries.contains(path) { return true }
+        // A version that prints entries raw leaves a space in a name indistinguishable from a separator.
+        if !unitPath.contains("\""), (" " + unitPath + " ").contains(" " + path + " ") { return true }
         let resolved = resolvedPath(path)
-        return unitPath.split(separator: " ").contains { resolvedPath(String($0)) == resolved }
+        return entries.contains { resolvedPath($0) == resolved }
+    }
+
+    /// `UnitPath` as `systemctl show` prints it: entries separated by spaces. systemd 255 double-quotes an entry
+    /// holding a space or a shell-special character (`/home/o'neil`), and backslash-escapes `"`, `\`, `` ` `` and `$`
+    /// inside the quotes. Any other escape there stands for a control character or invalid UTF-8, which no home or
+    /// `XDG_CONFIG_HOME` the candidates come from would hold, so that entry is dropped.
+    static func unitPathEntries(_ unitPath: String) -> [String] {
+        var entries: [String] = []
+        var scalars = unitPath.unicodeScalars.makeIterator()
+        while let first = scalars.next() {
+            guard first != " " else { continue }
+            var entry = String.UnicodeScalarView()
+            guard first == "\"" else {
+                entry.append(first)
+                while let c = scalars.next(), c != " " { entry.append(c) }
+                entries.append(String(entry))
+                continue
+            }
+            var readable = true
+            var closed = false
+            while let c = scalars.next() {
+                if c == "\"" {
+                    closed = true
+                    break
+                }
+                guard c == "\\" else {
+                    entry.append(c)
+                    continue
+                }
+                guard let escaped = scalars.next() else { break }
+                if "\"\\`$".unicodeScalars.contains(escaped) { entry.append(escaped) } else { readable = false }
+            }
+            if readable, closed { entries.append(String(entry)) }
+        }
+        return entries
     }
 
     /// The path with every symlink in it resolved, as far as it exists; a missing tail is kept as written.
@@ -632,7 +669,7 @@ extension Install {
                 """
                 install failed: the systemd user manager reads units from none of \
                 \(directories.joined(separator: ", ")), so nothing was installed. Its unit search path is: \(unitPath)
-                (SYSTEMD_UNIT_PATH set for the manager replaces the usual one)
+                (one cause is SYSTEMD_UNIT_PATH set for the manager, which replaces the usual search path)
                 """)
             return 1
         }
