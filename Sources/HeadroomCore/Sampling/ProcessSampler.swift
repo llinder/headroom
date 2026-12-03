@@ -81,6 +81,7 @@ public struct ProcessSampler {
     private let procRoot: String
     private let ticksPerSecond: UInt64
     private let ioOwner: UInt32?
+    private let bootAnchor: URL?
     /// Kernel threads seen on the last sweep. A host has a few hundred, almost all permanent, and reading each
     /// one's `stat` only to skip it was about a fifth of a pass. A pid leaves the set when it disappears from
     /// /proc; one reused in between would need the pid space (4M on 64-bit) to wrap within a sweep interval.
@@ -265,15 +266,17 @@ extension ProcessSampler {
     public init() {
         self.init(
             procRoot: "/proc", ticksPerSecond: UInt64(max(sysconf(Int32(_SC_CLK_TCK)), 1)),
-            ioOwner: geteuid() == 0 ? nil : getuid())
+            ioOwner: geteuid() == 0 ? nil : getuid(), bootAnchor: BootAnchor.defaultURL())
     }
 
     /// `procRoot` points tests at a recorded /proc tree. `ioOwner` is the one uid whose processes' io files are
-    /// readable, so the others' aren't tried; nil (root, or a recorded tree) tries every process.
-    init(procRoot: String, ticksPerSecond: UInt64, ioOwner: UInt32? = nil) {
+    /// readable, so the others' aren't tried; nil (root, or a recorded tree) tries every process. `bootAnchor` is
+    /// where the boot time the keys are built on is kept (see `BootAnchor`).
+    init(procRoot: String, ticksPerSecond: UInt64, ioOwner: UInt32? = nil, bootAnchor: URL? = nil) {
         self.procRoot = procRoot
         self.ticksPerSecond = ticksPerSecond
         self.ioOwner = ioOwner
+        self.bootAnchor = bootAnchor
     }
 
     /// Start time in microseconds since the epoch, the same clock as macOS's `pbi_start_tvsec`. The kernel keeps
@@ -290,10 +293,8 @@ extension ProcessSampler {
         // wall clock: btime is whole seconds, and a wall-clock sweep time would make a process born up to a second
         // after the sweep look older than it.
         let sweepTicks = Self.bootClockTicks(ticksPerSecond: ticksPerSecond)
-        // Read every sweep: a stepped wall clock moves btime, and keys must agree with the hooks' fresh reads.
-        guard let bootTime = LinuxProc.readString(procRoot + "/stat").flatMap({ LinuxProc.bootTime(stat: $0) }) else {
-            return []
-        }
+        // Read every sweep, so the keys agree with the hooks' reads; the anchor holds it still across clock steps.
+        guard let bootTime = BootAnchor.bootTime(procRoot: procRoot, anchor: bootAnchor) else { return [] }
         let sweepTime = Self.startMicros(bootTime: bootTime, starttime: sweepTicks, ticksPerSecond: ticksPerSecond)
         let pids = Self.listPids(procRoot: procRoot)
         var usages: [ProcessUsage] = []
@@ -418,7 +419,7 @@ extension ProcessSampler {
     }
 
     // Read once per process: a hook walks up to 64 ancestors and every one needs it.
-    private static let hookBootTime = LinuxProc.readString("/proc/stat").flatMap { LinuxProc.bootTime(stat: $0) }
+    private static let hookBootTime = BootAnchor.bootTime(procRoot: "/proc", anchor: BootAnchor.defaultURL())
 
     static func identity(pid: Int32, procRoot: String, bootTime: UInt64?, ticksPerSecond: UInt64) -> ProcessIdentity? {
         let dir = "\(procRoot)/\(pid)"

@@ -484,6 +484,49 @@ private let gib: UInt64 = 1 << 30
         #expect(sweptPids().contains(2), "once the pid was gone, it is read afresh")
     }
 
+    private func setBootTime(_ root: URL, _ bootTime: UInt64) throws {
+        let url = root.appending(path: "stat")
+        let lines = try String(contentsOf: url, encoding: .utf8).split(separator: "\n", omittingEmptySubsequences: false)
+        try lines.map { $0.hasPrefix("btime ") ? "btime \(bootTime)" : String($0) }.joined(separator: "\n")
+            .write(to: url, atomically: true, encoding: .utf8)
+    }
+
+    /// chrony stepping the clock moves /proc/stat's btime. The keys must not move with it, or every agent run ends
+    /// and restarts without its labels, and a process born just before the last sweep looks newly born.
+    @Test func keysHoldStillWhenTheWallClockIsStepped() throws {
+        let root = try scratchTree()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fm = FileManager.default
+        try fm.createDirectory(at: root.appending(path: "sys/kernel/random"), withIntermediateDirectories: true)
+        try "6f1c0d6e-1111-4d2e-9a0b-000000000001\n".write(
+            to: root.appending(path: "sys/kernel/random/boot_id"), atomically: true, encoding: .utf8)
+        let runtime = root.appending(path: "run-user")
+        try fm.createDirectory(at: runtime, withIntermediateDirectories: true)
+        let anchor = try #require(BootAnchor.defaultURL(environment: ["XDG_RUNTIME_DIR": runtime.path]))
+        #expect(BootAnchor.defaultURL(environment: [:]) == nil)
+        #expect(BootAnchor.defaultURL(environment: ["XDG_RUNTIME_DIR": "relative"]) == nil)
+
+        var sampler = ProcessSampler(procRoot: root.path, ticksPerSecond: 100, bootAnchor: anchor)
+        func key(_ pid: Int32) throws -> ProcessKey {
+            try #require(sampler.sweep().first { $0.identity.key.pid == pid }).identity.key
+        }
+        let before = try key(779_618)
+        let bootTime = try #require(BootAnchor.bootTime(procRoot: root.path, anchor: anchor))
+        try setBootTime(root, bootTime + 30)
+        #expect(try key(779_618) == before, "a 30 s forward step keeps the key")
+        let hook = try #require(
+            ProcessSampler.identity(
+                pid: 779_618, procRoot: root.path, bootTime: BootAnchor.bootTime(procRoot: root.path, anchor: anchor),
+                ticksPerSecond: 100))
+        #expect(hook.key == before, "a hook started after the step joins the recorder's key")
+
+        try "6f1c0d6e-2222-4d2e-9a0b-000000000002\n".write(
+            to: root.appending(path: "sys/kernel/random/boot_id"), atomically: true, encoding: .utf8)
+        #expect(BootAnchor.bootTime(procRoot: root.path, anchor: anchor) == bootTime + 30, "a new boot takes a new anchor")
+        #expect(try String(contentsOf: anchor, encoding: .utf8).hasPrefix("6f1c0d6e-2222"))
+        #expect(BootAnchor.bootTime(procRoot: root.path, anchor: nil) == bootTime + 30, "no runtime dir: live btime")
+    }
+
     @Test func pidReuseIsANewProcess() throws {
         let root = try scratchTree()
         defer { try? FileManager.default.removeItem(at: root) }
