@@ -125,8 +125,11 @@ arm64.
 
 - **To build:** Swift 6.1 or later (a swift.org toolchain or the official
   `swift:*-noble` image) and the SQLite headers (`apt install libsqlite3-dev`).
-- **To run:** glibc, `libstdc++6`, `libgcc-s1` and `libsqlite3-0`, which every
-  Ubuntu has. The prebuilt binaries need Ubuntu 24.04 or later (glibc 2.38+); a
+- **To run:** glibc, `libstdc++6`, `libgcc-s1` and `libsqlite3-0`. Every Ubuntu
+  has the first three, but minimal images and containers can lack
+  `libsqlite3-0`, so on Ubuntu 24.04 or later install the packages with
+  `sudo apt install libstdc++6 libgcc-s1 libsqlite3-0` (a no-op for any already
+  there). The prebuilt binaries need Ubuntu 24.04 or later (glibc 2.38+); a
   binary you build needs at least the glibc of the machine that built it.
   `make build` links the Swift runtime and Foundation into the binaries
   (`--static-swift-stdlib`), so the machine that runs them needs no Swift
