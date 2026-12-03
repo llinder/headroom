@@ -105,6 +105,8 @@ jobs:
       VERSION: ${{ needs.version.outputs.version }}
       PLATFORM: macos-arm64
     steps:
+      - name: Check the pinned Xcode is on this image
+        run: test -d "$DEVELOPER_DIR" || { echo "::error::$DEVELOPER_DIR not on this image"; exit 1; }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
