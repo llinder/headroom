@@ -9,6 +9,10 @@ import Glibc
 ///
 /// `$XDG_RUNTIME_DIR` is a per-user tmpfs that systemd empties at reboot, and the recorder and the hooks see the
 /// same one. Without it (a container, a bare `su`) or a boot id, keys fall back to the live `btime`.
+///
+/// Keys and `bornSince` stay in one frame, but a key's start is no longer the process's wall-clock start: after a
+/// forward step of Δ, `headroom top`, which shows an agent's age as the wall clock minus the key's start, reads Δ
+/// high until the next boot. The README says so.
 enum BootAnchor {
     static func defaultURL(environment: [String: String] = ProcessInfo.processInfo.environment) -> URL? {
         guard let runtime = environment["XDG_RUNTIME_DIR"], runtime.hasPrefix("/") else { return nil }
