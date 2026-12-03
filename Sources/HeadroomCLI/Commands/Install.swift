@@ -714,20 +714,21 @@ extension Install {
 
         let reload = systemctl(["daemon-reload"])
         guard reload == 0 else {
-            let next =
-                confirmed
-                ? "The unit is at \(unit.path).\n\(lingerHint(user: user)); then run: systemctl --user enable --now \(SystemdUnit.name)"
-                : """
-                The unit was written to \(unit.path), but with no manager to ask, its location couldn't be confirmed, \
-                and no other copy of it was removed.
-                \(lingerHint(user: user)); then, where `systemctl --user status` works, run \
-                `\(bin.appending(path: "headroom").path) install` again to put the unit where the manager reads it.
-                """
+            // A confirmed place means the manager answered the UnitPath query a moment ago.
             err(
-                """
-                headroom: no systemd user manager answered (systemctl --user daemon-reload exited \(reload)), so the \
-                recorder isn't running. \(next)
-                """)
+                confirmed
+                    ? """
+                    headroom: systemctl --user daemon-reload failed with status \(reload), so the recorder isn't \
+                    running. The unit is at \(unit.path); once a reload works, run: systemctl --user enable --now \
+                    \(SystemdUnit.name)
+                    """
+                    : """
+                    headroom: no systemd user manager answered (systemctl --user daemon-reload exited \(reload)), so \
+                    the recorder isn't running. The unit was written to \(unit.path), but with no manager to ask, its \
+                    location couldn't be confirmed, and no other copy of it was removed.
+                    \(lingerHint(user: user)); then, where `systemctl --user status` works, run \
+                    `\(bin.appending(path: "headroom").path) install` again to put the unit where the manager reads it.
+                    """)
             return 1
         }
         if !confirmed {

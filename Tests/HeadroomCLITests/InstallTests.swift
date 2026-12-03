@@ -935,6 +935,7 @@ private final class Home {
         #expect((try? fm.destinationOfSymbolicLink(atPath: wants.path)) != nil)
         #expect(fm.fileExists(atPath: h.unit.path), "the unit is written to systemd's default")
         #expect(err.contains { $0.contains("no systemd user manager") && $0.contains("couldn't be confirmed") })
+        #expect(err.contains { $0.contains("loginctl enable-linger tester") })
         #expect(err.contains { $0.contains("\(h.home.path)/.local/bin/headroom install") })
         #expect(!err.contains { $0.contains("enable --now") }, "enabling a unit the manager may not read would fail")
         #expect(h.systemctlCalls == [["daemon-reload"]])
@@ -972,14 +973,17 @@ private final class Home {
         #expect(out.contains { $0.contains("linger is off") && $0.contains("loginctl enable-linger tester") })
     }
 
-    @Test func missingUserManagerSaysSoAndHintsLinger() throws {
+    /// The manager answered the `UnitPath` query, so a failed reload is a failed reload (a D-Bus denial or a
+    /// timeout), not a missing manager.
+    @Test func failedReloadAfterTheManagerAnsweredSaysSo() throws {
         let h = try Home()
         h.systemctlStatus = ["daemon-reload": 1]
         let (code, _, err) = h.install(agents: false)
         #expect(code == 1)
-        #expect(err.contains { $0.contains("no systemd user manager") && $0.contains("loginctl enable-linger tester") })
+        #expect(err.contains { $0.contains("daemon-reload failed with status 1") && $0.contains(h.unit.path) })
+        #expect(!err.contains { $0.contains("no systemd user manager") || $0.contains("enable-linger") })
         #expect(err.contains { $0.contains("enable --now headroomd.service") }, "the manager confirmed where the unit is")
-        #expect(h.systemctlCalls == [["daemon-reload"]], "nothing to enable without a manager")
+        #expect(h.systemctlCalls == [["daemon-reload"]], "nothing to enable before a reload")
         #expect(FileManager.default.fileExists(atPath: h.home.appending(path: Self.unitPath).path))
         #expect(FileManager.default.fileExists(atPath: h.home.appending(path: ".local/bin/headroomd").path))
     }
