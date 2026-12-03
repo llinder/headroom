@@ -223,6 +223,9 @@ private final class Home {
 
     #if os(Linux)
     var lingerDirectory: URL { dir.appending(path: "linger") }
+    var configOverride: URL?
+    var configHome: URL { configOverride ?? home.appending(path: ".config") }
+    var dataDirectory: URL { dir.appending(path: "data") }
     var systemctlCalls: [[String]] = []
     /// Exit status per systemctl subcommand; anything not listed succeeds.
     var systemctlStatus: [String: Int32] = [:]
@@ -231,7 +234,8 @@ private final class Home {
         var out: [String] = []
         var err: [String] = []
         let code = Install.run(
-            agents: agents, home: home, sourceDir: source, user: "tester", lingerDirectory: lingerDirectory,
+            agents: agents, home: home, sourceDir: source, dataDirectory: dataDirectory, configHome: configHome,
+            user: "tester", lingerDirectory: lingerDirectory,
             now: Date(timeIntervalSince1970: 1_800_000_000),
             systemctl: { args in
                 self.systemctlCalls.append(args)
@@ -244,7 +248,8 @@ private final class Home {
     func uninstall() -> (Int32, [String]) {
         var out: [String] = []
         let code = Install.uninstall(
-            home: home, dataDirectory: dir.appending(path: "data"), now: Date(timeIntervalSince1970: 1_800_000_001),
+            home: home, dataDirectory: dataDirectory, configHome: configHome,
+            now: Date(timeIntervalSince1970: 1_800_000_001),
             systemctl: { self.systemctlCalls.append($0); return 0 }, runner: runner, find: find,
             out: { out.append($0) }, err: { _ in })
         return (code, out)
@@ -613,8 +618,9 @@ private final class Home {
     private static let unitPath = ".config/systemd/user/headroomd.service"
 
     @Test func unitRunsTheRecorderAndRestartsIt() {
-        let unit = SystemdUnit.contents(binary: "/home/u/.local/bin/headroomd")
+        let unit = SystemdUnit.contents(binary: "/home/u/.local/bin/headroomd", dataDirectory: "/home/u/data/headroom")
         #expect(unit.contains("ExecStart=\"/home/u/.local/bin/headroomd\"\n"))
+        #expect(unit.contains("Environment=\"HEADROOM_ROOT=/home/u/data/headroom\"\n"))
         #expect(unit.contains("Restart=always\n"))
         #expect(unit.contains("RestartSec=10\n"))
         #expect(unit.contains("WantedBy=default.target\n"))
@@ -635,9 +641,32 @@ private final class Home {
         #expect(try String(contentsOf: bin.appending(path: "headroomd"), encoding: .utf8) == "bin-headroomd")
         let unit = try String(contentsOf: h.home.appending(path: Self.unitPath), encoding: .utf8)
         #expect(unit.contains("ExecStart=\"\(bin.appending(path: "headroomd").path)\""))
+        #expect(unit.contains("Environment=\"HEADROOM_ROOT=\(h.dataDirectory.path)\""), "the recorder writes where the CLI reads")
         #expect(h.systemctlCalls == [["daemon-reload"], ["enable", "headroomd.service"], ["restart", "headroomd.service"]])
         #expect(out.contains { $0.contains("started headroomd.service") })
         #expect(!out.contains { $0.contains("linger") }, "linger is on, so there is nothing to say")
+    }
+
+    @Test func configHomeFollowsXDGConfigHome() {
+        let home = URL(filePath: "/home/u", directoryHint: .isDirectory)
+        #expect(SystemdUnit.configHome(home: home, environment: [:]).path == "/home/u/.config")
+        #expect(SystemdUnit.configHome(home: home, environment: ["XDG_CONFIG_HOME": "/srv/cfg"]).path == "/srv/cfg")
+        #expect(
+            SystemdUnit.configHome(home: home, environment: ["XDG_CONFIG_HOME": "rel/cfg"]).path == "/home/u/.config",
+            "a relative XDG_CONFIG_HOME is ignored")
+        #expect(SystemdUnit.configHome(home: home, environment: ["XDG_CONFIG_HOME": ""]).path == "/home/u/.config")
+    }
+
+    @Test func unitGoesUnderTheConfigHomeAndUninstallRemovesItThere() throws {
+        let h = try Home()
+        h.configOverride = h.dir.appending(path: "xdg-config")
+        let (code, _, _) = h.install(agents: false)
+        #expect(code == 0)
+        let unit = h.dir.appending(path: "xdg-config/systemd/user/headroomd.service")
+        #expect(FileManager.default.fileExists(atPath: unit.path))
+        #expect(!FileManager.default.fileExists(atPath: h.home.appending(path: Self.unitPath).path))
+        _ = h.uninstall()
+        #expect(!FileManager.default.fileExists(atPath: unit.path))
     }
 
     @Test func lingerOffIsReported() throws {

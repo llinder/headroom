@@ -424,7 +424,11 @@ enum SystemdUnit {
 
     /// Restart=always with a 10 s delay matches launchd's KeepAlive and its restart throttle; Nice and the idle I/O
     /// class stand in for ProcessType Background and LowPriorityIO. The journal collects the recorder's log.
-    static func contents(binary: String) -> String {
+    ///
+    /// The user manager doesn't read shell profiles, so an `XDG_DATA_HOME` or `HEADROOM_ROOT` set there would
+    /// never reach the recorder, which would then write where the CLI, status line and hooks don't look. The data
+    /// directory the installing shell resolved is pinned in the unit instead.
+    static func contents(binary: String, dataDirectory: String) -> String {
         """
         [Unit]
         Description=headroom recorder
@@ -432,6 +436,7 @@ enum SystemdUnit {
 
         [Service]
         ExecStart=\(quoted(binary))
+        Environment=\(quoted("HEADROOM_ROOT=" + dataDirectory))
         Restart=always
         RestartSec=10
         Nice=10
@@ -443,15 +448,25 @@ enum SystemdUnit {
         """
     }
 
-    /// A unit file treats `%` as a specifier and splits ExecStart on spaces, so the path is escaped and quoted.
+    /// A unit file treats `%` as a specifier and splits ExecStart and Environment on spaces, so the value is
+    /// escaped and quoted.
     static func quoted(_ path: String) -> String {
         let escaped = path.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
             .replacingOccurrences(of: "%", with: "%%")
         return "\"\(escaped)\""
     }
 
-    static func url(home: URL) -> URL {
-        home.appending(path: ".config/systemd/user/\(name)")
+    static func url(configHome: URL) -> URL {
+        configHome.appending(path: "systemd/user/\(name)")
+    }
+
+    /// The user manager reads units from `$XDG_CONFIG_HOME/systemd/user` when that is set, and from
+    /// `~/.config/systemd/user` otherwise. The XDG spec says to ignore a relative value.
+    static func configHome(home: URL, environment: [String: String]) -> URL {
+        if let config = environment["XDG_CONFIG_HOME"], config.hasPrefix("/") {
+            return URL(filePath: config, directoryHint: .isDirectory)
+        }
+        return home.appending(path: ".config", directoryHint: .isDirectory)
     }
 }
 
@@ -483,13 +498,13 @@ extension Install {
     /// Without linger the user manager, and the recorder with it, stops when the last session ends: on a server
     /// reached over ssh that is the end of every session.
     static func run(
-        agents: Bool, home: URL, sourceDir: URL, user: String, lingerDirectory: URL, now: Date,
-        systemctl: ([String]) -> Int32, runner: Runner, find: (String) -> String?, out: (String) -> Void,
+        agents: Bool, home: URL, sourceDir: URL, dataDirectory: URL, configHome: URL, user: String,
+        lingerDirectory: URL, now: Date, systemctl: ([String]) -> Int32, runner: Runner, find: (String) -> String?, out: (String) -> Void,
         err: (String) -> Void
     ) -> Int32 {
         let fm = FileManager.default
         let bin = home.appending(path: ".local/bin")
-        let unit = SystemdUnit.url(home: home)
+        let unit = SystemdUnit.url(configHome: configHome)
         do {
             for name in binaries where !fm.isReadableFile(atPath: sourceDir.appending(path: name).path) {
                 err("install failed: \(sourceDir.appending(path: name).path) not found")
@@ -500,7 +515,9 @@ extension Install {
                 try replace(bin.appending(path: name), withCopyOf: sourceDir.appending(path: name))
             }
             try fm.createDirectory(at: unit.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try Data(SystemdUnit.contents(binary: bin.appending(path: "headroomd").path).utf8).write(to: unit, options: .atomic)
+            let contents = SystemdUnit.contents(
+                binary: bin.appending(path: "headroomd").path, dataDirectory: dataDirectory.path)
+            try Data(contents.utf8).write(to: unit, options: .atomic)
         } catch {
             err("install failed: \(error.localizedDescription)")
             return 1
@@ -550,12 +567,12 @@ extension Install {
     }
 
     static func uninstall(
-        home: URL, dataDirectory: URL, now: Date, systemctl: ([String]) -> Int32, runner: Runner,
+        home: URL, dataDirectory: URL, configHome: URL, now: Date, systemctl: ([String]) -> Int32, runner: Runner,
         find: (String) -> String?, out: (String) -> Void, err: (String) -> Void
     ) -> Int32 {
         let fm = FileManager.default
         _ = systemctl(["disable", "--now", SystemdUnit.name])
-        let targets = [SystemdUnit.url(home: home)] + binaries.map { home.appending(path: ".local/bin/\($0)") }
+        let targets = [SystemdUnit.url(configHome: configHome)] + binaries.map { home.appending(path: ".local/bin/\($0)") }
         for target in targets where fm.fileExists(atPath: target.path) {
             do {
                 try fm.removeItem(at: target)

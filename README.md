@@ -121,7 +121,8 @@ make build && .build/release/headroom install --agents   # recorder and agent ho
 ```
 
 `install` copies `headroom` and `headroomd` to `~/.local/bin`, writes the
-systemd user unit `~/.config/systemd/user/headroomd.service`, then runs
+systemd user unit `~/.config/systemd/user/headroomd.service`
+(`$XDG_CONFIG_HOME/systemd/user/` when that is set), then runs
 `systemctl --user daemon-reload`, `enable` and `restart`. Running it again
 upgrades in place. `--agents` adds the same hooks and MCP registration as on
 macOS (see [Agent hooks](#agent-hooks)), pointing at `~/.local/bin/headroom`.
@@ -178,7 +179,9 @@ restart it. To reach `/var/run/docker.sock` you must be in the `docker` group.
 
 Data lives in `~/.local/share/headroom/` (`$XDG_DATA_HOME/headroom` when that is
 set) instead of `~/Library/Application Support/headroom/`; `HEADROOM_ROOT` still
-overrides it.
+overrides it. The systemd user manager doesn't read your shell profile, so
+`install` writes the directory it resolved into the unit as `HEADROOM_ROOT`.
+If you change `XDG_DATA_HOME` or `HEADROOM_ROOT` later, run `install` again.
 
 ### Differences from macOS
 
