@@ -223,8 +223,9 @@ private final class Home {
 
     #if os(Linux)
     var lingerDirectory: URL { dir.appending(path: "linger") }
-    var configOverride: URL?
-    var configHome: URL { configOverride ?? home.appending(path: ".config") }
+    var unitOverride: URL?
+    var unit: URL { unitOverride ?? home.appending(path: ".config/systemd/user/headroomd.service") }
+    var staleUnits: [URL] = []
     var dataDirectory: URL { dir.appending(path: "data") }
     var systemctlCalls: [[String]] = []
     /// Exit status per systemctl subcommand; anything not listed succeeds.
@@ -234,8 +235,8 @@ private final class Home {
         var out: [String] = []
         var err: [String] = []
         let code = Install.run(
-            agents: agents, home: home, sourceDir: source, dataDirectory: dataDirectory, configHome: configHome,
-            user: "tester", lingerDirectory: lingerDirectory,
+            agents: agents, home: home, sourceDir: source, dataDirectory: dataDirectory, unit: unit,
+            staleUnits: staleUnits, user: "tester", lingerDirectory: lingerDirectory,
             now: Date(timeIntervalSince1970: 1_800_000_000),
             systemctl: { args in
                 self.systemctlCalls.append(args)
@@ -248,7 +249,7 @@ private final class Home {
     func uninstall() -> (Int32, [String]) {
         var out: [String] = []
         let code = Install.uninstall(
-            home: home, dataDirectory: dataDirectory, configHome: configHome,
+            home: home, dataDirectory: dataDirectory, units: [unit] + staleUnits,
             now: Date(timeIntervalSince1970: 1_800_000_001),
             systemctl: { self.systemctlCalls.append($0); return 0 }, runner: runner, find: find,
             out: { out.append($0) }, err: { _ in })
@@ -648,26 +649,69 @@ private final class Home {
         #expect(!out.contains { $0.contains("linger") }, "linger is on, so there is nothing to say")
     }
 
-    @Test func configHomeFollowsXDGConfigHome() {
+    /// The user manager, not the installing shell, decides where units are read from: an `XDG_CONFIG_HOME`
+    /// exported in `.zshrc` never reaches it.
+    @Test func unitGoesWhereTheUserManagerLooks() {
         let home = URL(filePath: "/home/u", directoryHint: .isDirectory)
-        #expect(SystemdUnit.configHome(home: home, environment: [:]).path == "/home/u/.config")
-        #expect(SystemdUnit.configHome(home: home, environment: ["XDG_CONFIG_HOME": "/srv/cfg"]).path == "/srv/cfg")
-        #expect(
-            SystemdUnit.configHome(home: home, environment: ["XDG_CONFIG_HOME": "rel/cfg"]).path == "/home/u/.config",
-            "a relative XDG_CONFIG_HOME is ignored")
-        #expect(SystemdUnit.configHome(home: home, environment: ["XDG_CONFIG_HOME": ""]).path == "/home/u/.config")
+        let shell = ["XDG_CONFIG_HOME": "/home/u/shellcfg"]
+        var calls = 0
+        func placement(_ status: Int32, _ stdout: String, shell: [String: String] = shell) -> (unit: String, stale: [String]) {
+            let placed = SystemdUnit.placement(home: home, shellEnvironment: shell) {
+                calls += 1
+                return (status, stdout)
+            }
+            return (placed.unit.path, placed.stale.map(\.path))
+        }
+        let dotConfig = "/home/u/.config/systemd/user/headroomd.service"
+        let shellConfig = "/home/u/shellcfg/systemd/user/headroomd.service"
+
+        let managerHasIt = placement(0, "HOME=/home/u\nLANG=C.UTF-8\nXDG_CONFIG_HOME=/srv/cfg\nXDG_RUNTIME_DIR=/run/user/1000\n")
+        #expect(managerHasIt.unit == "/srv/cfg/systemd/user/headroomd.service")
+        #expect(managerHasIt.stale == [dotConfig, shellConfig])
+        #expect(calls == 1)
+
+        let managerLacksIt = placement(0, "HOME=/home/u\nLANG=C.UTF-8\nXDG_RUNTIME_DIR=/run/user/1000\n")
+        #expect(managerLacksIt.unit == dotConfig, "the shell's XDG_CONFIG_HOME is not where the manager looks")
+        #expect(managerLacksIt.stale == [shellConfig], "a unit an earlier install wrote there is cleaned up")
+
+        let managerFails = placement(1, "")
+        #expect(managerFails.unit == dotConfig, "no manager answered: systemd's default")
+        #expect(managerFails.stale == [shellConfig])
+
+        #expect(placement(0, "XDG_CONFIG_HOME=rel/cfg\n").unit == dotConfig, "a relative XDG_CONFIG_HOME is ignored")
+        #expect(placement(0, "XDG_CONFIG_HOME=\n").unit == dotConfig)
+        #expect(placement(0, "XDG_CONFIG_HOMEX=/srv/cfg\n").unit == dotConfig)
+        #expect(placement(0, "XDG_CONFIG_HOME=/home/u/shellcfg\n").stale == [dotConfig], "no stale entry for the unit's own place")
+        #expect(placement(0, "", shell: [:]).stale.isEmpty)
+        #expect(placement(0, "XDG_CONFIG_HOME=$'/srv/my cfg/o\\'neil'\n").unit == "/srv/my cfg/o'neil/systemd/user/headroomd.service")
+        #expect(placement(0, "XDG_CONFIG_HOME=$'/srv/a\\nb'\n").unit == dotConfig, "an unreadable value falls back")
     }
 
-    @Test func unitGoesUnderTheConfigHomeAndUninstallRemovesItThere() throws {
+    @Test func staleCopiesGoOnInstallAndEveryCopyOnUninstall() throws {
         let h = try Home()
-        h.configOverride = h.dir.appending(path: "xdg-config")
-        let (code, _, _) = h.install(agents: false)
+        let fm = FileManager.default
+        h.unitOverride = h.dir.appending(path: "manager-config/systemd/user/headroomd.service")
+        let stale = h.home.appending(path: Self.unitPath)
+        h.staleUnits = [stale]
+        let staleWants = stale.deletingLastPathComponent().appending(path: "default.target.wants/headroomd.service")
+        func placeStale() throws {
+            try fm.createDirectory(at: staleWants.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data("old unit".utf8).write(to: stale)
+            try fm.createSymbolicLink(at: staleWants, withDestinationURL: stale)
+        }
+        try placeStale()
+        let (code, _, err) = h.install(agents: false)
         #expect(code == 0)
-        let unit = h.dir.appending(path: "xdg-config/systemd/user/headroomd.service")
-        #expect(FileManager.default.fileExists(atPath: unit.path))
-        #expect(!FileManager.default.fileExists(atPath: h.home.appending(path: Self.unitPath).path))
+        #expect(err.isEmpty)
+        #expect(try String(contentsOf: h.unit, encoding: .utf8).contains("ExecStart="))
+        #expect(!fm.fileExists(atPath: stale.path), "an old unit elsewhere would shadow or outlive this one")
+        #expect((try? fm.destinationOfSymbolicLink(atPath: staleWants.path)) == nil, "its enable link is gone too")
+
+        try placeStale()
         _ = h.uninstall()
-        #expect(!FileManager.default.fileExists(atPath: unit.path))
+        #expect(!fm.fileExists(atPath: h.unit.path))
+        #expect(!fm.fileExists(atPath: stale.path))
+        #expect((try? fm.destinationOfSymbolicLink(atPath: staleWants.path)) == nil)
     }
 
     @Test func lingerOffIsReported() throws {

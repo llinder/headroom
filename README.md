@@ -121,10 +121,14 @@ make build && .build/release/headroom install --agents   # recorder and agent ho
 ```
 
 `install` copies `headroom` and `headroomd` to `~/.local/bin`, writes the
-systemd user unit `~/.config/systemd/user/headroomd.service`
-(`$XDG_CONFIG_HOME/systemd/user/` when that is set), then runs
-`systemctl --user daemon-reload`, `enable` and `restart`. Running it again
-upgrades in place. `--agents` adds the same hooks and MCP registration as on
+systemd user unit `~/.config/systemd/user/headroomd.service`, then runs
+`systemctl --user daemon-reload`, `enable` and `restart`. When the user
+manager's own environment has `XDG_CONFIG_HOME` (set through pam_env or
+`/etc/environment`, as `systemctl --user show-environment` shows), the unit
+goes under `$XDG_CONFIG_HOME/systemd/user/` instead. One exported only in your
+shell profile doesn't count, because the manager never reads it. A copy of the
+unit left in the other place is removed. Running `install` again upgrades in
+place. `--agents` adds the same hooks and MCP registration as on
 macOS (see [Agent hooks](#agent-hooks)), pointing at `~/.local/bin/headroom`.
 The binaries are self-contained, so you can also build on one machine, copy the
 two files to another of the same architecture, and run `./headroom install`
@@ -207,8 +211,9 @@ If you change `XDG_DATA_HOME` or `HEADROOM_ROOT` later, run `install` again.
 headroom uninstall
 ```
 
-Disables and stops the unit, deletes the unit file and both binaries, reloads the
-user manager, and removes the hooks and MCP registration as on macOS. Your data in
+Disables and stops the unit, deletes the unit file (from `~/.config/systemd/user/`
+and from under any `XDG_CONFIG_HOME` the manager or your shell has) and both
+binaries, reloads the user manager, and removes the hooks and MCP registration as on macOS. Your data in
 `~/.local/share/headroom/` is kept. Linger is left as it is; run
 `loginctl disable-linger "$USER"` if you turned it on only for headroom.
 

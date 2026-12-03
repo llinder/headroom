@@ -291,12 +291,13 @@ func run(_ args: [String], out: (String) -> Void, err: (String) -> Void) -> Int3
             return 1
         }
         #if os(Linux)
+        let units = SystemdUnit.placement(
+            home: FileManager.default.homeDirectoryForCurrentUser, shellEnvironment: ProcessInfo.processInfo.environment,
+            manager: Install.managerEnvironment)
         return Install.run(
             agents: agents, home: FileManager.default.homeDirectoryForCurrentUser,
             sourceDir: executable.resolvingSymlinksInPath().deletingLastPathComponent(),
-            dataDirectory: Paths.standard().root,
-            configHome: SystemdUnit.configHome(
-                home: FileManager.default.homeDirectoryForCurrentUser, environment: ProcessInfo.processInfo.environment),
+            dataDirectory: Paths.standard().root, unit: units.unit, staleUnits: units.stale,
             user: Install.userName(uid: getuid()),
             lingerDirectory: URL(filePath: "/var/lib/systemd/linger", directoryHint: .isDirectory), now: Date(),
             systemctl: Install.systemctl, runner: Install.runProcess, find: Install.which, out: out, err: err)
@@ -308,11 +309,13 @@ func run(_ args: [String], out: (String) -> Void, err: (String) -> Void) -> Int3
         #endif
     case .uninstall:
         #if os(Linux)
+        let units = SystemdUnit.placement(
+            home: FileManager.default.homeDirectoryForCurrentUser, shellEnvironment: ProcessInfo.processInfo.environment,
+            manager: Install.managerEnvironment)
         return Install.uninstall(
             home: FileManager.default.homeDirectoryForCurrentUser, dataDirectory: Paths.standard().root,
-            configHome: SystemdUnit.configHome(
-                home: FileManager.default.homeDirectoryForCurrentUser, environment: ProcessInfo.processInfo.environment),
-            now: Date(), systemctl: Install.systemctl, runner: Install.runProcess, find: Install.which, out: out, err: err)
+            units: [units.unit] + units.stale, now: Date(), systemctl: Install.systemctl, runner: Install.runProcess,
+            find: Install.which, out: out, err: err)
         #else
         return Install.uninstall(
             home: FileManager.default.homeDirectoryForCurrentUser, dataDirectory: Paths.standard().root, uid: getuid(),

@@ -463,13 +463,56 @@ enum SystemdUnit {
         configHome.appending(path: "systemd/user/\(name)")
     }
 
-    /// The user manager reads units from `$XDG_CONFIG_HOME/systemd/user` when that is set, and from
-    /// `~/.config/systemd/user` otherwise. The XDG spec says to ignore a relative value.
-    static func configHome(home: URL, environment: [String: String]) -> URL {
-        if let config = environment["XDG_CONFIG_HOME"], config.hasPrefix("/") {
-            return URL(filePath: config, directoryHint: .isDirectory)
+    /// Where the unit goes, and the other places an earlier install may have left one.
+    ///
+    /// The user manager reads units from `$XDG_CONFIG_HOME/systemd/user`, taking `XDG_CONFIG_HOME` from its own
+    /// environment (`user@.service`, PAM), not from shell profiles, so the variable comes from
+    /// `systemctl --user show-environment` (`manager`), not from the shell that runs `install`. When no manager
+    /// answers, or its value is missing or relative, the unit goes to `~/.config/systemd/user`. The shell's
+    /// `XDG_CONFIG_HOME` is only a place an earlier version of `install` wrote to.
+    static func placement(
+        home: URL, shellEnvironment: [String: String], manager: () -> (status: Int32, stdout: String)
+    ) -> (unit: URL, stale: [URL]) {
+        let fallback = home.appending(path: ".config", directoryHint: .isDirectory)
+        let answer = manager()
+        let managerConfig = answer.status == 0 ? environmentValue("XDG_CONFIG_HOME", in: answer.stdout) : nil
+        let unit = url(configHome: absoluteDirectory(managerConfig) ?? fallback)
+        let candidates = [fallback, absoluteDirectory(shellEnvironment["XDG_CONFIG_HOME"])].compactMap { $0 }
+            .map { url(configHome: $0) }
+        var stale: [URL] = []
+        for candidate in candidates where candidate.standardizedFileURL != unit.standardizedFileURL
+            && !stale.contains(where: { $0.standardizedFileURL == candidate.standardizedFileURL })
+        {
+            stale.append(candidate)
         }
-        return home.appending(path: ".config", directoryHint: .isDirectory)
+        return (unit, stale)
+    }
+
+    /// The XDG spec says to ignore a relative value.
+    private static func absoluteDirectory(_ path: String?) -> URL? {
+        guard let path, path.hasPrefix("/") else { return nil }
+        return URL(filePath: path, directoryHint: .isDirectory)
+    }
+
+    /// One variable from `show-environment` output. Newer systemd versions quote a value that has spaces or other
+    /// shell-special characters as `$'…'` with backslash escapes; older ones print it raw. An escape a directory
+    /// name has no business holding (a control character) makes the value unreadable, and the caller falls back.
+    static func environmentValue(_ name: String, in output: String) -> String? {
+        let prefix = name + "="
+        guard let line = output.split(separator: "\n").first(where: { $0.hasPrefix(prefix) }) else { return nil }
+        let value = line.dropFirst(prefix.count)
+        guard value.hasPrefix("$'"), value.hasSuffix("'"), value.count >= 3 else { return String(value) }
+        var result = ""
+        var chars = value.dropFirst(2).dropLast().makeIterator()
+        while let c = chars.next() {
+            guard c == "\\" else {
+                result.append(c)
+                continue
+            }
+            guard let escaped = chars.next(), escaped == "\\" || escaped == "'" || escaped == "\"" else { return nil }
+            result.append(escaped)
+        }
+        return result
     }
 }
 
@@ -488,6 +531,25 @@ extension Install {
         return process.terminationStatus
     }
 
+    /// The user manager's own environment, as `KEY=value` lines.
+    static func managerEnvironment() -> (status: Int32, stdout: String) {
+        guard let executable = which("systemctl") else { return (127, "") }
+        return runProcess([executable, "--user", "show-environment"])
+    }
+
+    /// Removes a unit file and the `enable` link to it next to it, which would dangle once the unit is gone.
+    private static func removeUnit(_ unit: URL, err: (String) -> Void) {
+        let fm = FileManager.default
+        let wants = unit.deletingLastPathComponent().appending(path: "default.target.wants/\(SystemdUnit.name)")
+        for target in [wants, unit] where (try? fm.attributesOfItem(atPath: target.path)) != nil {
+            do {
+                try fm.removeItem(at: target)
+            } catch {
+                err("could not remove \(target.path): \(error.localizedDescription)")
+            }
+        }
+    }
+
     /// The login name for the linger hint, which is what `loginctl enable-linger` takes.
     static func userName(uid: UInt32) -> String {
         guard let entry = getpwuid(uid), let name = entry.pointee.pw_name else { return String(uid) }
@@ -501,13 +563,12 @@ extension Install {
     /// Without linger the user manager, and the recorder with it, stops when the last session ends: on a server
     /// reached over ssh that is the end of every session.
     static func run(
-        agents: Bool, home: URL, sourceDir: URL, dataDirectory: URL, configHome: URL, user: String,
+        agents: Bool, home: URL, sourceDir: URL, dataDirectory: URL, unit: URL, staleUnits: [URL], user: String,
         lingerDirectory: URL, now: Date, systemctl: ([String]) -> Int32, runner: Runner, find: (String) -> String?, out: (String) -> Void,
         err: (String) -> Void
     ) -> Int32 {
         let fm = FileManager.default
         let bin = home.appending(path: ".local/bin")
-        let unit = SystemdUnit.url(configHome: configHome)
         do {
             for name in binaries where !fm.isReadableFile(atPath: sourceDir.appending(path: name).path) {
                 err("install failed: \(sourceDir.appending(path: name).path) not found")
@@ -525,6 +586,9 @@ extension Install {
             err("install failed: \(error.localizedDescription)")
             return 1
         }
+        // An earlier install may have written the unit where the manager doesn't look. Left there, it outlives
+        // every later install and uninstall.
+        for stale in staleUnits { removeUnit(stale, err: err) }
 
         let reload = systemctl(["daemon-reload"])
         guard reload == 0 else {
@@ -570,13 +634,13 @@ extension Install {
     }
 
     static func uninstall(
-        home: URL, dataDirectory: URL, configHome: URL, now: Date, systemctl: ([String]) -> Int32, runner: Runner,
+        home: URL, dataDirectory: URL, units: [URL], now: Date, systemctl: ([String]) -> Int32, runner: Runner,
         find: (String) -> String?, out: (String) -> Void, err: (String) -> Void
     ) -> Int32 {
         let fm = FileManager.default
         _ = systemctl(["disable", "--now", SystemdUnit.name])
-        let targets = [SystemdUnit.url(configHome: configHome)] + binaries.map { home.appending(path: ".local/bin/\($0)") }
-        for target in targets where fm.fileExists(atPath: target.path) {
+        for unit in units { removeUnit(unit, err: err) }
+        for target in binaries.map({ home.appending(path: ".local/bin/\($0)") }) where fm.fileExists(atPath: target.path) {
             do {
                 try fm.removeItem(at: target)
             } catch {
