@@ -33,6 +33,14 @@ jobs:
       # The release build fails the job; only the bench below is allowed to fail.
       - name: Release build
         run: make build
+      # The release packaging, so a break in it shows before a tag does. The version is a placeholder.
+      - name: Package
+        env:
+          TAR: gtar
+        run: |
+          SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
+          export SOURCE_DATE_EPOCH
+          .github/scripts/package.sh 0.0.0 macos-arm64 .build/release "$RUNNER_TEMP/dist"
       # The budgets are wall-clock times meant for an idle machine; a shared runner can miss them without a
       # regression, so a failed bench is reported as a warning and doesn't fail the job.
       - name: Bench
@@ -79,6 +87,17 @@ jobs:
       # The release build as release.yml makes it, with the static Swift runtime, so a break in it fails the job.
       - name: Release build
         run: runuser -u builder -- make build
+      # The release checks and packaging, so a break in them shows before a tag does. The version is a placeholder.
+      - name: Check runtime libraries (glibc, libstdc++6, libgcc-s1 and libsqlite3-0 only)
+        run: .github/scripts/check-linux-deps.sh .build/release/headroom .build/release/headroomd
+      # The checkout is owned by builder and git runs as the container's root.
+      - name: Package
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          SOURCE_DATE_EPOCH=$(git -c safe.directory="$GITHUB_WORKSPACE" log -1 --format=%ct)
+          export SOURCE_DATE_EPOCH
+          .github/scripts/package.sh 0.0.0 "linux-$ARCH" .build/release "$RUNNER_TEMP/dist"
       - name: Bench
         continue-on-error: true
         env:
