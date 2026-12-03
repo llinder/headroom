@@ -297,8 +297,8 @@ extension ProcessSampler {
         for pid in pids {
             let dir = "\(procRoot)/\(pid)"
             // A missing stat or status means the process exited mid-sweep.
-            guard let stat = LinuxProc.readString(dir + "/stat").flatMap({ LinuxProc.pidStat($0) }), !stat.isKernelThread,
-                let status = LinuxProc.readString(dir + "/status").flatMap({ LinuxProc.pidStatus($0) })
+            guard let stat = LinuxProc.readString(dir + "/stat", singleOpen: true).flatMap({ LinuxProc.pidStat($0) }), !stat.isKernelThread,
+                let status = LinuxProc.readString(dir + "/status", singleOpen: true).flatMap({ LinuxProc.pidStatus($0) })
             else { continue }
             let key = ProcessKey(
                 pid: pid, start: Self.startMicros(bootTime: bootTime, starttime: stat.starttime, ticksPerSecond: ticksPerSecond))
@@ -307,7 +307,7 @@ extension ProcessSampler {
 
             let total = Double(stat.utime &+ stat.stime) / Double(ticksPerSecond)
             let io = ioOwner == nil || ioOwner == status.uid
-                ? LinuxProc.readString(dir + "/io").flatMap { LinuxProc.pidIO($0) } : nil
+                ? LinuxProc.readString(dir + "/io", singleOpen: true).flatMap { LinuxProc.pidIO($0) } : nil
             let prior = previous[key]
             usages.append(
                 ProcessUsage(
@@ -367,7 +367,7 @@ extension ProcessSampler {
         if name.isEmpty { name = (path as NSString).lastPathComponent }
         if name.isEmpty { name = "pid \(key.pid)" }
         var identity = ProcessIdentity(key: key, ppid: stat.ppid, uid: uid, name: name, path: path)
-        identity.containerized = LinuxProc.readString(dir + "/cgroup").map(LinuxProc.isContainerCgroup) ?? false
+        identity.containerized = LinuxProc.readString(dir + "/cgroup", singleOpen: true).map(LinuxProc.isContainerCgroup) ?? false
         return identity
     }
 
@@ -387,7 +387,7 @@ extension ProcessSampler {
     public static func selfUsage() -> (cpu: Double, footprint: UInt64)? {
         var usage = rusage()
         guard getrusage(RUSAGE_SELF.rawValue, &usage) == 0,
-            let status = LinuxProc.readString("/proc/self/status").flatMap({ LinuxProc.pidStatus($0) })
+            let status = LinuxProc.readString("/proc/self/status", singleOpen: true).flatMap({ LinuxProc.pidStatus($0) })
         else { return nil }
         func seconds(_ t: timeval) -> Double { Double(t.tv_sec) + Double(t.tv_usec) / 1e6 }
         return (seconds(usage.ru_utime) + seconds(usage.ru_stime), status.footprint)
@@ -398,8 +398,8 @@ extension ProcessSampler {
 
     static func identity(pid: Int32, procRoot: String, bootTime: UInt64?, ticksPerSecond: UInt64) -> ProcessIdentity? {
         let dir = "\(procRoot)/\(pid)"
-        guard pid > 0, let bootTime, let stat = LinuxProc.readString(dir + "/stat").flatMap({ LinuxProc.pidStat($0) }),
-            let status = LinuxProc.readString(dir + "/status").flatMap({ LinuxProc.pidStatus($0) })
+        guard pid > 0, let bootTime, let stat = LinuxProc.readString(dir + "/stat", singleOpen: true).flatMap({ LinuxProc.pidStat($0) }),
+            let status = LinuxProc.readString(dir + "/status", singleOpen: true).flatMap({ LinuxProc.pidStatus($0) })
         else { return nil }
         let key = ProcessKey(
             pid: pid, start: startMicros(bootTime: bootTime, starttime: stat.starttime, ticksPerSecond: ticksPerSecond))

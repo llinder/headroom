@@ -277,11 +277,44 @@ private let gib: UInt64 = 1 << 30
             let url = dir.appending(path: "f\(size)")
             try Data(bytes).write(to: url)
             #expect(LinuxProc.read(url.path) == bytes, "size \(size)")
+            #expect(LinuxProc.read(url.path, singleOpen: true) == bytes, "size \(size), single_open path")
         }
         #expect(LinuxProc.read(dir.appending(path: "missing").path) == nil)
         #expect(LinuxProc.read(dir.path) == nil, "a directory can't be read")
         let status = try #require(LinuxProc.readString("/proc/self/status"))
         #expect(status.hasSuffix("\n") && status.contains("VmSwap:"))
+    }
+
+    /// `/proc/self/maps` is a multi-record seq_file: each read returns at most a page, cut at a record boundary,
+    /// so a reader that stops at the first short read loses everything past about 4 KB.
+    @Test func readContinuesPastShortReadsOfMultiRecordProcFiles() throws {
+        func readToEOF(_ path: String) -> [UInt8]? {
+            let fd = open(path, O_RDONLY | O_CLOEXEC)
+            guard fd >= 0 else { return nil }
+            defer { close(fd) }
+            var out: [UInt8] = []
+            var chunk = [UInt8](repeating: 0, count: 1024)
+            while true {
+                let n = chunk.withUnsafeMutableBytes { Glibc.read(fd, $0.baseAddress!, $0.count) }
+                if n < 0, errno == EINTR { continue }
+                guard n > 0 else { return n == 0 ? out : nil }
+                out += chunk[..<n]
+            }
+        }
+        // smaps would also do, but its Rss and Pss counters move between two reads.
+        for path in ["/proc/self/maps"] {
+            // The mappings can change between two reads when the allocator maps memory, so allow a few tries.
+            var matched = false
+            var last: (read: Int, eof: Int) = (0, 0)
+            for _ in 0..<5 where !matched {
+                let expected = try #require(readToEOF(path))
+                try #require(expected.count > 4096, "\(path) must be over a page to test anything")
+                let got = try #require(LinuxProc.read(path))
+                last = (got.count, expected.count)
+                matched = got == expected
+            }
+            #expect(matched, "\(path): read \(last.read) bytes, read to EOF \(last.eof)")
+        }
     }
 
     @Test func kernelThreadsAreLeftToTheSystemRemainder() {

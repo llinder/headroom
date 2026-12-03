@@ -5,33 +5,38 @@ import Glibc
 /// Reads and parses the Linux /proc and /sys files the samplers use. Every parser takes the file's contents, so
 /// tests run them against recorded fixtures instead of the live kernel.
 enum LinuxProc {
-    /// The whole file, or nil when it can't be opened or read. /proc files report a size of 0, so the buffer
-    /// grows until a read leaves room. That read is the last: procfs and sysfs generate a file whole and hand out
-    /// as much as fits, and a regular file reads short only at its end. Stopping there saves the empty read at EOF,
-    /// a syscall for each of the few thousand files a sweep opens.
-    static func read(_ path: String) -> [UInt8]? {
+    /// The whole file, or nil when it can't be opened or read. /proc files report a size of 0, so the buffer grows
+    /// as it fills and the file is read until `read` returns 0. A short read is not the end: a multi-record
+    /// seq_file such as `/proc/diskstats`, `/proc/vmstat` or `/proc/self/maps` hands out at most a page per read
+    /// and stops at a record boundary, so its first read comes back short with more to follow.
+    ///
+    /// `singleOpen` is for the per-pid files the sweep reads thousands of times (`stat`, `status`, `io`,
+    /// `cgroup`). The kernel builds each of those whole with `single_open` and hands out as much as fits, so a
+    /// short read is their end, and stopping there saves the empty read at EOF. A regular file also reads short
+    /// only at its end.
+    static func read(_ path: String, singleOpen: Bool = false) -> [UInt8]? {
         let fd = open(path, O_RDONLY | O_CLOEXEC)
         guard fd >= 0 else { return nil }
         defer { close(fd) }
         var bytes = [UInt8](repeating: 0, count: 4096)
         var filled = 0
         while true {
+            if filled == bytes.count { bytes += repeatElement(0, count: bytes.count) }
             let n = bytes.withUnsafeMutableBytes { Glibc.read(fd, $0.baseAddress! + filled, $0.count - filled) }
             if n < 0 {
                 if errno == EINTR { continue }
                 return nil
             }
             filled += n
-            if filled < bytes.count {
+            if n == 0 || (singleOpen && filled < bytes.count) {
                 bytes.removeSubrange(filled...)
                 return bytes
             }
-            bytes += repeatElement(0, count: bytes.count)
         }
     }
 
-    static func readString(_ path: String) -> String? {
-        read(path).map { String(decoding: $0, as: UTF8.self) }
+    static func readString(_ path: String, singleOpen: Bool = false) -> String? {
+        read(path, singleOpen: singleOpen).map { String(decoding: $0, as: UTF8.self) }
     }
 
     // MARK: /proc/stat
