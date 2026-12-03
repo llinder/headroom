@@ -56,6 +56,17 @@ struct SamplingBenchmarkTests {
 
 struct SamplingPipelineTests {
     @Test func firstSampleHasNoBaselineThenTicksFlow() throws {
+        #if os(Linux)
+        // The top-five lists need five processes, and a container's own pid namespace can hold fewer.
+        let sleepers = try (0..<5).map { _ in
+            let sleeper = Process()
+            sleeper.executableURL = URL(filePath: "/bin/sleep")
+            sleeper.arguments = ["60"]
+            try sleeper.run()
+            return sleeper
+        }
+        defer { sleepers.forEach { $0.terminate() } }
+        #endif
         var pipeline = SamplingPipeline(classifier: Classifier(rules: .defaults, currentUID: getuid()), config: HeadroomConfig())
         #expect(pipeline.sample(now: 0, interval: 10, refreshSpace: true, thermal: .nominal).tick == nil)
         let second = pipeline.sample(now: 10, interval: 10, refreshSpace: false, thermal: .fair).tick
