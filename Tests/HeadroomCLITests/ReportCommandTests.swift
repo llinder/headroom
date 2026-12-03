@@ -74,6 +74,25 @@ private final class Fixture {
         #expect(result.err.first?.contains(f.paths.database.path) == true)
         #expect(!FileManager.default.fileExists(atPath: result.file.path))
         #expect(result.err.first?.contains(".backup") == true, "a plain copy can miss what is still in the WAL")
+        #expect(result.err.first?.contains(".backup headroom.db") == false, "run in the data directory, that is the live database")
+    }
+
+    /// The shell must hand sqlite3 the database path and the dot-command unchanged, whatever the home holds.
+    @Test func backupCommandSurvivesTheShell() throws {
+        let home = "/home/o'neil \"x\" \\ $HOME"
+        let command = Report.backupCommand(database: home + "/.local/share/headroom/headroom.db", home: home)
+        let shell = Process()
+        shell.executableURL = URL(filePath: "/bin/sh")
+        shell.arguments = ["-c", #"sqlite3() { printf '%s\n' "$@"; }; "# + command]
+        let pipe = Pipe()
+        shell.standardOutput = pipe
+        try shell.run()
+        let output = try #require(try pipe.fileHandleForReading.readToEnd())
+        shell.waitUntilExit()
+        #expect(
+            String(decoding: output, as: UTF8.self) == home + "/.local/share/headroom/headroom.db\n"
+                + #".backup "/home/o'neil \"x\" \\ $HOME/headroom-copy.db""# + "\n")
+        #expect(Report.backupCommand(database: "/d/headroom.db", home: "/home/u/") == #"sqlite3 '/d/headroom.db' '.backup "/home/u/headroom-copy.db"'"#)
     }
 
     @Test func macOSHintNamesTheMachineTheReportPicked() throws {

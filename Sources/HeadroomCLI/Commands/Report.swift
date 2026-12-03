@@ -56,10 +56,12 @@ enum Report {
             // database is in WAL mode, so a plain copy while the recorder runs can miss recent pages; `.backup`
             // takes a consistent copy.
             _ = model
+            let backup = backupCommand(
+                database: paths.database.path, home: FileManager.default.homeDirectoryForCurrentUser.path)
             err(
-                "headroom: the PDF report needs macOS; copy the database to a Mac with "
-                    + "`sqlite3 '\(paths.database.path)' \".backup headroom.db\"` and run "
-                    + "`HEADROOM_ROOT=<its folder> headroom report --machine \(id.prefix(8))` there")
+                "headroom: the PDF report needs macOS; take a copy of the database with `\(backup)`, put it on a Mac "
+                    + "as headroom.db in a folder of its own, and run "
+                    + "`HEADROOM_ROOT=<that folder> headroom report --machine \(id.prefix(8))` there")
             return 1
             #endif
         } catch {
@@ -99,3 +101,21 @@ enum Report {
         return String(format: "headroom-report-%04d-%02d-%02d.pdf", day.year ?? 0, day.month ?? 0, day.day ?? 0)
     }
 }
+
+#if os(Linux)
+extension Report {
+    /// The copy goes to the home directory under its own name, never into the working directory: run from inside
+    /// the data directory, `.backup headroom.db` would write over the live database. The target is quoted once for
+    /// sqlite3's own argument parsing and, like the database path, once more for the shell.
+    static func backupCommand(database: String, home: String) -> String {
+        let target = (home.hasSuffix("/") ? home : home + "/") + "headroom-copy.db"
+        let sqliteTarget =
+            "\"" + target.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\""
+        return "sqlite3 \(shellQuoted(database)) \(shellQuoted(".backup " + sqliteTarget))"
+    }
+
+    static func shellQuoted(_ text: String) -> String {
+        "'" + text.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    }
+}
+#endif

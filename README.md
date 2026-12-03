@@ -203,7 +203,7 @@ If you change `XDG_DATA_HOME` or `HEADROOM_ROOT` later, run `install` again.
 | Processes | libproc | `/proc`. Disk I/O is attributed only to your own processes, because other users' `/proc/<pid>/io` is unreadable. Processes inside Docker, Kind, Podman or LXC containers count as **containers** (by cgroup); kernel threads count as system. A process is known by its pid and start time, counted from the first boot time seen after boot, which is kept in `$XDG_RUNTIME_DIR/headroom-boot` so a stepped clock doesn't rename every process |
 | Built-in groups | macOS apps | Linux names: `dockerd`, `containerd-shim*`, `kind`, `podman`, `qemu-*`; `claude`, `codex` and their npm installs; VS Code and Cursor servers; Chrome, Chromium, Firefox, Brave; Slack, Zoom, Teams, Discord. The remainder is called "Linux system" |
 | Crash and jetsam reports | scanned | not available |
-| `report` | PDF | needs PDFKit: copy the database to a Mac with `sqlite3 headroom.db ".backup <file>"` (a plain copy can miss data the recorder hasn't checkpointed) and run `HEADROOM_ROOT=<its folder> headroom report --machine <id>` there; `headroom report` on Linux prints the exact command |
+| `report` | PDF | needs PDFKit: take a copy with `sqlite3 ~/.local/share/headroom/headroom.db ".backup $HOME/headroom-copy.db"` (a plain copy can miss data the recorder hasn't checkpointed; never back up onto `headroom.db` in the data directory, which is the live database), put it on a Mac as `headroom.db` in a folder of its own, and run `HEADROOM_ROOT=<that folder> headroom report --machine <id>` there; `headroom report` on Linux prints the exact commands |
 
 ### Uninstall on Linux
 
