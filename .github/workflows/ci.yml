@@ -30,11 +30,14 @@ jobs:
         run: swift build
       - name: Test
         run: swift test
+      # The release build fails the job; only the bench below is allowed to fail.
+      - name: Release build
+        run: make build
       # The budgets are wall-clock times meant for an idle machine; a shared runner can miss them without a
-      # regression, so a miss is reported as a warning and doesn't fail the job.
+      # regression, so a failed bench is reported as a warning and doesn't fail the job.
       - name: Bench
         continue-on-error: true
-        run: make bench || { echo "::warning::make bench missed a budget on macOS arm64"; exit 1; }
+        run: make bench || { echo "::warning::bench failed on macOS arm64"; exit 1; }
 
   linux:
     name: Linux ${{ matrix.arch }}
@@ -73,8 +76,11 @@ jobs:
         run: runuser -u builder -- swift build
       - name: Test
         run: runuser -u builder -- swift test
+      # The release build as release.yml makes it, with the static Swift runtime, so a break in it fails the job.
+      - name: Release build
+        run: runuser -u builder -- make build
       - name: Bench
         continue-on-error: true
         env:
           ARCH: ${{ matrix.arch }}
-        run: runuser -u builder -- make bench || { echo "::warning::make bench missed a budget on Linux $ARCH"; exit 1; }
+        run: runuser -u builder -- make bench || { echo "::warning::bench failed on Linux $ARCH"; exit 1; }
