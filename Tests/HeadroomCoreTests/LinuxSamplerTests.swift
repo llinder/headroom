@@ -514,11 +514,15 @@ private let gib: UInt64 = 1 << 30
         let bootTime = try #require(BootAnchor.bootTime(procRoot: root.path, anchor: anchor))
         try setBootTime(root, bootTime + 30)
         #expect(try key(779_618) == before, "a 30 s forward step keeps the key")
-        let hook = try #require(
-            ProcessSampler.identity(
-                pid: 779_618, procRoot: root.path, bootTime: BootAnchor.bootTime(procRoot: root.path, anchor: anchor),
-                ticksPerSecond: 100))
-        #expect(hook.key == before, "a hook started after the step joins the recorder's key")
+        func hookKey(_ environment: [String: String]) throws -> ProcessKey {
+            try #require(
+                ProcessSampler.identity(
+                    pid: 779_618, procRoot: root.path,
+                    bootTime: BootAnchor.hookBootTime(procRoot: root.path, environment: environment), ticksPerSecond: 100)
+            ).key
+        }
+        #expect(try hookKey(["XDG_RUNTIME_DIR": runtime.path]) == before, "a hook started after the step joins the recorder's key")
+        #expect(try hookKey([:]) != before, "without the runtime directory a hook can only key on the live btime")
 
         try "6f1c0d6e-2222-4d2e-9a0b-000000000002\n".write(
             to: root.appending(path: "sys/kernel/random/boot_id"), atomically: true, encoding: .utf8)

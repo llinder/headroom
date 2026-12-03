@@ -419,7 +419,8 @@ extension ProcessSampler {
     }
 
     // Read once per process: a hook walks up to 64 ancestors and every one needs it.
-    private static let hookBootTime = BootAnchor.bootTime(procRoot: "/proc", anchor: BootAnchor.defaultURL())
+    private static let hookBootTime = BootAnchor.hookBootTime(
+        procRoot: "/proc", environment: ProcessInfo.processInfo.environment)
 
     static func identity(pid: Int32, procRoot: String, bootTime: UInt64?, ticksPerSecond: UInt64) -> ProcessIdentity? {
         let dir = "\(procRoot)/\(pid)"

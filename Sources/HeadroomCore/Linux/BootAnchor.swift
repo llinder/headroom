@@ -15,6 +15,12 @@ enum BootAnchor {
         return URL(filePath: runtime, directoryHint: .isDirectory).appending(path: "headroom-boot")
     }
 
+    /// The boot time a hook keys on: the anchor in the caller's runtime directory, the one the recorder keeps, so a
+    /// hook started after a clock step still finds the recorder's keys.
+    static func hookBootTime(procRoot: String, environment: [String: String]) -> UInt64? {
+        bootTime(procRoot: procRoot, anchor: defaultURL(environment: environment))
+    }
+
     static func bootTime(procRoot: String, anchor: URL?) -> UInt64? {
         guard let live = LinuxProc.readString(procRoot + "/stat").flatMap({ LinuxProc.bootTime(stat: $0) }) else {
             return nil
