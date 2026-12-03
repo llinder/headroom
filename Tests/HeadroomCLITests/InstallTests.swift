@@ -751,6 +751,20 @@ private final class Home {
         #expect(pamEnv.choice == "listed \(mgr)")
         #expect(pamEnv.stale == [dotConfig])
         #expect(pamEnv.candidates == [dotConfig, mgr])
+        let importedEnvironmentD = place(
+            shell: ["XDG_CONFIG_HOME": "/home/ubuntu/cfg"], unitPath: (0, Systemd255.managerUnitPath),
+            environment: (0, Systemd255.environmentD))
+        #expect(
+            importedEnvironmentD.choice == "listed \(mgr)",
+            "~/mgr/environment.d names ~/cfg for show-environment and the session, not for the manager's search path (E4)")
+        #expect(importedEnvironmentD.candidates == [dotConfig, cfg, mgr], "so uninstall finds the unit too")
+        #expect(importedEnvironmentD.stale == [dotConfig, cfg])
+        #expect(
+            place(unitPath: (0, "UnitPath=/opt/units/systemd/user.control /opt/units/systemd/user\n"), environment: down)
+                .candidates == [dotConfig, "/opt/units/systemd/user/headroomd.service"])
+        #expect(
+            place(unitPath: (0, "UnitPath=/opt/units /opt/units/systemd/user.control\n"), environment: down).candidates
+                == [dotConfig], "only a leading user.control names the manager's config home")
 
         let unanswered = place(shell: ["XDG_CONFIG_HOME": "/home/ubuntu/mgr"], unitPath: down, environment: down)
         #expect(unanswered.choice == "unconfirmed \(dotConfig)", "no manager answered: systemd's default")
@@ -765,9 +779,13 @@ private final class Home {
             place(unitPath: (0, String(Systemd255.unitPath.dropFirst("UnitPath=".count))), environment: (0, Systemd255.environment))
                 .choice == "unconfirmed \(dotConfig)", "only the UnitPath= line is the search path")
         #expect(
+            place(
+                unitPath: (0, "UnitPath=/home/ubuntu/mgr/systemd/user /usr/lib/systemd/user\n"),
+                environment: (1, Systemd255.managerEnvironment)
+            ).choice == "unlisted /home/ubuntu/mgr/systemd/user /usr/lib/systemd/user", "nor is a failed show-environment's")
+        #expect(
             place(unitPath: (0, Systemd255.managerUnitPath), environment: (1, Systemd255.managerEnvironment)).choice
-                == "unlisted \(Systemd255.managerUnitPath.dropFirst("UnitPath=".count).dropLast())",
-                "nor is a failed show-environment's")
+                == "listed \(mgr)", "UnitPath names the manager's config home itself")
 
         #expect(
             place(unitPath: (0, "UnitPath=/opt/units\n"), environment: (0, Systemd255.managerEnvironment)).choice

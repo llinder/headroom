@@ -475,8 +475,8 @@ enum SystemdUnit {
 
     struct Placement: Equatable {
         let choice: Choice
-        /// Every place a unit of ours may be, in the order they are tried: `~/.config`, then the shell's and the
-        /// manager's `XDG_CONFIG_HOME`.
+        /// Every place a unit of ours may be, in the order they are tried: `~/.config`, the shell's and
+        /// `show-environment`'s `XDG_CONFIG_HOME`, then the config home `UnitPath` starts with.
         let candidates: [URL]
 
         /// The copies `install` removes: every candidate but the unit's own. With no answer from the manager there
@@ -491,30 +491,42 @@ enum SystemdUnit {
     /// from `XDG_CONFIG_HOME` in the manager's own process environment, which no command prints:
     /// `show-environment` also lists what `environment.d`, `set-environment` and `import-environment` added, and
     /// none of that reaches the search path. So each candidate, `~/.config` first, then the shell's and
-    /// `show-environment`'s `XDG_CONFIG_HOME`, is looked up in `UnitPath`, and the first one there is the unit's
-    /// place. `systemctl` runs `systemctl --user` with the given arguments.
+    /// `show-environment`'s `XDG_CONFIG_HOME`, then the config home `UnitPath` starts with, is looked up in
+    /// `UnitPath`, and the first one there is the unit's place. `systemctl` runs `systemctl --user` with the given
+    /// arguments.
     static func placement(home: URL, shellEnvironment: [String: String], systemctl: Install.Runner) -> Placement {
         let environment = systemctl(["show-environment"])
         let managerConfig = environment.status == 0 ? environmentValue("XDG_CONFIG_HOME", in: environment.stdout) : nil
+        // Not `--value`, which systemd before 230 rejects: the query would fail there and pass for no manager.
+        let query = systemctl(["show", "-p", "UnitPath"])
+        let line = query.stdout.split(separator: "\n").first { $0.hasPrefix("UnitPath=") }
+        let unitPath =
+            query.status == 0 ? line.map { $0.dropFirst("UnitPath=".count).trimmingCharacters(in: .whitespaces) } ?? "" : ""
         var candidates: [URL] = []
         for configHome in [
             home.appending(path: ".config", directoryHint: .isDirectory),
             absoluteDirectory(shellEnvironment["XDG_CONFIG_HOME"]), absoluteDirectory(managerConfig),
+            configHome(leading: unitPath),
         ].compactMap({ $0 }) {
             let unit = url(configHome: configHome).standardizedFileURL
             if !candidates.contains(where: { $0.path == unit.path }) { candidates.append(unit) }
         }
-        // Not `--value`, which systemd before 230 rejects: the query would fail there and pass for no manager.
-        let query = systemctl(["show", "-p", "UnitPath"])
-        let line = query.stdout.split(separator: "\n").first { $0.hasPrefix("UnitPath=") }
-        let unitPath = line.map { $0.dropFirst("UnitPath=".count).trimmingCharacters(in: .whitespaces) } ?? ""
-        guard query.status == 0, !unitPath.isEmpty else {
+        guard !unitPath.isEmpty else {
             return Placement(choice: .unconfirmed(candidates[0]), candidates: candidates)
         }
         guard let unit = candidates.first(where: { isListed($0.deletingLastPathComponent(), in: unitPath) }) else {
             return Placement(choice: .unlisted(unitPath: unitPath), candidates: candidates)
         }
         return Placement(choice: .listed(unit), candidates: candidates)
+    }
+
+    /// The manager's own config home: systemd starts a user manager's search path with
+    /// `<config home>/systemd/user.control`, unless `SYSTEMD_UNIT_PATH` replaced or led it. An `environment.d` file
+    /// can make `show-environment`, and a session that imports it, name another one.
+    private static func configHome(leading unitPath: String) -> URL? {
+        let control = "/systemd/user.control"
+        guard let first = unitPathEntries(unitPath).first, first.hasSuffix(control) else { return nil }
+        return absoluteDirectory(String(first.dropLast(control.count)))
     }
 
     /// A directory is matched as a whole entry of `UnitPath`. A symlink on either side (`~/.config` linked into a
