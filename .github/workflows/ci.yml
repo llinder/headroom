@@ -45,7 +45,7 @@ jobs:
       # regression, so a failed bench is reported as a warning and doesn't fail the job.
       - name: Bench
         continue-on-error: true
-        run: make bench || { echo "::warning::bench failed on macOS arm64"; exit 1; }
+        run: .github/scripts/bench.sh "macOS arm64" make bench
 
   linux:
     name: Linux ${{ matrix.arch }}
@@ -102,4 +102,4 @@ jobs:
         continue-on-error: true
         env:
           ARCH: ${{ matrix.arch }}
-        run: runuser -u builder -- make bench || { echo "::warning::bench failed on Linux $ARCH"; exit 1; }
+        run: .github/scripts/bench.sh "Linux $ARCH" runuser -u builder -- make bench
