@@ -309,7 +309,7 @@ private let gib: UInt64 = 1 << 30
         #expect(status.hasSuffix("\n") && status.contains("VmSwap:"))
     }
 
-    /// `/proc/self/maps` is a multi-record seq_file: each read returns at most a page, cut at a record boundary,
+    /// `/proc/<pid>/smaps` is a multi-record seq_file: each read returns at most a page, cut at a record boundary,
     /// so a reader that stops at the first short read loses everything past about 4 KB.
     @Test func readContinuesPastShortReadsOfMultiRecordProcFiles() throws {
         func readToEOF(_ path: String) -> [UInt8]? {
@@ -325,9 +325,17 @@ private let gib: UInt64 = 1 << 30
                 out += chunk[..<n]
             }
         }
-        // smaps would also do, but its Rss and Pss counters move between two reads.
-        for path in ["/proc/self/maps"] {
-            // The mappings can change between two reads when the allocator maps memory, so allow a few tries.
+        // The test process's own maps change between two reads while other tests run in parallel, and its smaps
+        // counters move too. An idle child's smaps, about 12 KB of per-mapping records, holds still.
+        let sleeper = Process()
+        sleeper.executableURL = URL(filePath: "/bin/sleep")
+        sleeper.arguments = ["60"]
+        try sleeper.run()
+        defer { sleeper.terminate() }
+        // The dynamic loader maps the child's libraries after exec.
+        usleep(100_000)
+        for path in ["/proc/\(sleeper.processIdentifier)/smaps"] {
+            // Reclaim can still move a counter between two reads, so allow a few tries.
             var matched = false
             var last: (read: Int, eof: Int) = (0, 0)
             for _ in 0..<5 where !matched {
