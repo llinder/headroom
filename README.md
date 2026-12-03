@@ -94,20 +94,21 @@ always exit 0 and never fail an agent's action.
 Each `vX.Y.Z` [release](https://github.com/llinder/headroom/releases) has
 `headroom-X.Y.Z-macos-arm64.tar.gz`, `headroom-X.Y.Z-linux-arm64.tar.gz` and
 `headroom-X.Y.Z-linux-amd64.tar.gz`, each holding just `headroom` and `headroomd`,
-and a `SHA256SUMS` file covering them. Check, unpack and install:
+and a `SHA256SUMS` file covering them.
+
+The macOS binaries are neither signed nor notarized. If you downloaded the
+archive with a browser, Gatekeeper refuses to run them until you remove the
+quarantine flag, so the `xattr` line below comes before `./headroom install`,
+which would copy the flag along with the binaries. Skip it on Linux, or if you
+downloaded with `curl` or `gh`, which set no flag.
+
+Check, unpack and install:
 
 ```sh
 grep headroom-X.Y.Z-macos-arm64.tar.gz SHA256SUMS | shasum -a 256 -c   # sha256sum -c on Linux
 tar -xzf headroom-X.Y.Z-macos-arm64.tar.gz
+xattr -d com.apple.quarantine headroom headroomd   # macOS, browser downloads only
 ./headroom install
-```
-
-The macOS binaries are neither signed nor notarized. If you downloaded the
-archive with a browser, Gatekeeper refuses to run them until you remove the
-quarantine flag:
-
-```sh
-xattr -d com.apple.quarantine headroom headroomd
 ```
 
 The Linux binaries run on Ubuntu 24.04 or later (glibc 2.38+) with the
