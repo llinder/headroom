@@ -110,8 +110,8 @@ quarantine flag:
 xattr -d com.apple.quarantine headroom headroomd
 ```
 
-The Linux binaries need what [Requirements](#requirements) lists to run, and no
-Swift toolchain.
+The Linux binaries run on Ubuntu 24.04 or later (glibc 2.38+) with the
+libraries [Requirements](#requirements) lists, and need no Swift toolchain.
 
 ## Linux
 
@@ -124,9 +124,11 @@ arm64.
 
 - **To build:** Swift 6.1 or later (a swift.org toolchain or the official
   `swift:*-noble` image) and the SQLite headers (`apt install libsqlite3-dev`).
-- **To run:** glibc, `libstdc++6`, `libgcc-s1` and `libsqlite3-0`, which stock
-  Ubuntu has. `make build` links the Swift runtime and Foundation into the
-  binaries (`--static-swift-stdlib`), so the machine that runs them needs no Swift
+- **To run:** glibc, `libstdc++6`, `libgcc-s1` and `libsqlite3-0`, which every
+  Ubuntu has. The prebuilt binaries need Ubuntu 24.04 or later (glibc 2.38+); a
+  binary you build needs at least the glibc of the machine that built it.
+  `make build` links the Swift runtime and Foundation into the binaries
+  (`--static-swift-stdlib`), so the machine that runs them needs no Swift
   toolchain. Only the C++ runtime, which Foundation's Unicode support uses, stays
   a shared library. The binaries are about
   75 MB each, mostly Unicode data; loading the runtime as shared libraries
