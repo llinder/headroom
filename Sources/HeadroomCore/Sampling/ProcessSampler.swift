@@ -83,8 +83,11 @@ public struct ProcessSampler {
     private let ioOwner: UInt32?
     private let bootAnchor: URL?
     /// Kernel threads seen on the last sweep. A host has a few hundred, almost all permanent, and reading each
-    /// one's `stat` only to skip it was about a fifth of a pass. A pid leaves the set when it disappears from
-    /// /proc; one reused in between would need the pid space (4M on 64-bit) to wrap within a sweep interval.
+    /// one's `stat` only to skip it was about a fifth of a pass. A pid leaves the set when it is missing from a
+    /// sweep. If a kernel thread exits and its pid is reused before the next sweep, the new process is skipped as a
+    /// kernel thread for its whole life and its CPU goes to the system remainder. That needs the pid space to wrap
+    /// within a sweep interval: unlikely at the 4194304 that systemd 243 and later set as `pid_max`, possible under
+    /// a fork-heavy build at the kernel's own default, 32768 on a host with 32 CPUs or fewer.
     private var kernelThreads: Set<Int32> = []
     #endif
     private var previous: [ProcessKey: Totals] = [:]
