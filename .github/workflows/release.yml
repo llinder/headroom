@@ -35,7 +35,8 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      # The release doesn't run the tests: CI ran them on every commit in main.
+      # The release doesn't run the tests. This only proves the tagged commit is in main; CI tests PRs and the tip of
+      # each push to main, not every commit, so tag a commit whose CI run passed.
       - name: Check the tagged commit is in main
         run: |
           if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
