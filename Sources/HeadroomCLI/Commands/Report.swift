@@ -57,7 +57,8 @@ enum Report {
             // takes a consistent copy.
             _ = model
             let backup = backupCommand(
-                database: paths.database.path, home: FileManager.default.homeDirectoryForCurrentUser.path)
+                database: paths.database.path, home: FileManager.default.homeDirectoryForCurrentUser.path,
+                machine: String(id.prefix(8)))
             err(
                 "headroom: the PDF report needs macOS; take a copy of the database with `\(backup)`, put it on a Mac "
                     + "as headroom.db in a folder of its own, and run "
@@ -105,10 +106,11 @@ enum Report {
 #if os(Linux)
 extension Report {
     /// The copy goes to the home directory under its own name, never into the working directory: run from inside
-    /// the data directory, `.backup headroom.db` would write over the live database. The target is quoted once for
-    /// sqlite3's own argument parsing and, like the database path, once more for the shell.
-    static func backupCommand(database: String, home: String) -> String {
-        let target = (home.hasSuffix("/") ? home : home + "/") + "headroom-copy.db"
+    /// the data directory, `.backup headroom.db` would write over the live database. The name carries the machine,
+    /// so a home shared between machines doesn't get one machine's copy over another's. The target is quoted once
+    /// for sqlite3's own argument parsing and, like the database path, once more for the shell.
+    static func backupCommand(database: String, home: String, machine: String) -> String {
+        let target = (home.hasSuffix("/") ? home : home + "/") + "headroom-copy-\(machine).db"
         let sqliteTarget =
             "\"" + target.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\""
         return "sqlite3 \(shellQuoted(database)) \(shellQuoted(".backup " + sqliteTarget))"

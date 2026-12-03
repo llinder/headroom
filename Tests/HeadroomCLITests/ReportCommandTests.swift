@@ -80,7 +80,8 @@ private final class Fixture {
     /// The shell must hand sqlite3 the database path and the dot-command unchanged, whatever the home holds.
     @Test func backupCommandSurvivesTheShell() throws {
         let home = "/home/o'neil \"x\" \\ $HOME"
-        let command = Report.backupCommand(database: home + "/.local/share/headroom/headroom.db", home: home)
+        let command = Report.backupCommand(
+            database: home + "/.local/share/headroom/headroom.db", home: home, machine: "0123abcd")
         let shell = Process()
         shell.executableURL = URL(filePath: "/bin/sh")
         shell.arguments = ["-c", #"sqlite3() { printf '%s\n' "$@"; }; "# + command]
@@ -91,14 +92,17 @@ private final class Fixture {
         shell.waitUntilExit()
         #expect(
             String(decoding: output, as: UTF8.self) == home + "/.local/share/headroom/headroom.db\n"
-                + #".backup "/home/o'neil \"x\" \\ $HOME/headroom-copy.db""# + "\n")
-        #expect(Report.backupCommand(database: "/d/headroom.db", home: "/home/u/") == #"sqlite3 '/d/headroom.db' '.backup "/home/u/headroom-copy.db"'"#)
+                + #".backup "/home/o'neil \"x\" \\ $HOME/headroom-copy-0123abcd.db""# + "\n")
+        #expect(
+            Report.backupCommand(database: "/d/headroom.db", home: "/home/u/", machine: "0123abcd")
+                == #"sqlite3 '/d/headroom.db' '.backup "/home/u/headroom-copy-0123abcd.db"'"#)
     }
 
     @Test func macOSHintNamesTheMachineTheReportPicked() throws {
         let f = try Fixture()
         let picked = f.run(machine: String(other.machineId.prefix(6)))
         #expect(picked.err.first?.contains("--machine \(other.machineId.prefix(8))") == true)
+        #expect(picked.err.first?.contains("headroom-copy-\(other.machineId.prefix(8)).db") == true, "one copy per machine")
         let stranger = MachineInfo(
             model: "x", chip: "", serialHash: "z", perfCores: 1, effCores: 0, ramBytes: 1, diskBytes: 0)
         let fallback = f.run(current: stranger)
