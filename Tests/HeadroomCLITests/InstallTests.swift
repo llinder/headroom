@@ -748,8 +748,8 @@ private final class Home {
 
         let unanswered = place(shell: ["XDG_CONFIG_HOME": "/home/ubuntu/mgr"], unitPath: down, environment: down)
         #expect(unanswered.choice == "unconfirmed \(dotConfig)", "no manager answered: systemd's default")
-        #expect(unanswered.stale == [mgr])
-        #expect(unanswered.candidates == [dotConfig, mgr])
+        #expect(unanswered.stale.isEmpty, "the shell's XDG_CONFIG_HOME may be the manager's, holding the live unit (S5)")
+        #expect(unanswered.candidates == [dotConfig, mgr], "uninstall still removes every copy")
         #expect(
             place(unitPath: (1, Systemd255.unitPath), environment: (0, Systemd255.environment)).choice
                 == "unconfirmed \(dotConfig)", "a failed query's output isn't trusted")
@@ -828,6 +828,31 @@ private final class Home {
         #expect((try? fm.destinationOfSymbolicLink(atPath: staleWants.path)) == nil)
     }
 
+    /// `su -`, `sudo -iu` or ssh without `XDG_RUNTIME_DIR`: no manager answers, and the shell's `XDG_CONFIG_HOME`
+    /// is the manager's own (pam_env), where the working unit is (S5).
+    @Test func unansweredManagerRemovesNoOtherCopy() throws {
+        let h = try Home()
+        let fm = FileManager.default
+        let live = h.home.appending(path: "mgr/systemd/user/headroomd.service")
+        let wants = live.deletingLastPathComponent().appending(path: "default.target.wants/headroomd.service")
+        try fm.createDirectory(at: wants.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("live unit".utf8).write(to: live)
+        try fm.createSymbolicLink(at: wants, withDestinationURL: live)
+        h.placementOverride = SystemdUnit.placement(
+            home: h.home, shellEnvironment: ["XDG_CONFIG_HOME": h.home.appending(path: "mgr").path]
+        ) { _ in (1, "") }
+        h.systemctlStatus = ["daemon-reload": 1]
+        let (code, _, err) = h.install(agents: false)
+        #expect(code == 1)
+        #expect(try String(contentsOf: live, encoding: .utf8) == "live unit")
+        #expect((try? fm.destinationOfSymbolicLink(atPath: wants.path)) != nil)
+        #expect(fm.fileExists(atPath: h.unit.path), "the unit is written to systemd's default")
+        #expect(err.contains { $0.contains("no systemd user manager") && $0.contains("couldn't be confirmed") })
+        #expect(err.contains { $0.contains("\(h.home.path)/.local/bin/headroom install") })
+        #expect(!err.contains { $0.contains("enable --now") }, "enabling a unit the manager may not read would fail")
+        #expect(h.systemctlCalls == [["daemon-reload"]])
+    }
+
     @Test func managerReadingNoCandidateInstallsNothing() throws {
         let h = try Home()
         let fm = FileManager.default
@@ -855,6 +880,7 @@ private final class Home {
         let (code, _, err) = h.install(agents: false)
         #expect(code == 1)
         #expect(err.contains { $0.contains("no systemd user manager") && $0.contains("loginctl enable-linger tester") })
+        #expect(err.contains { $0.contains("enable --now headroomd.service") }, "the manager confirmed where the unit is")
         #expect(h.systemctlCalls == [["daemon-reload"]], "nothing to enable without a manager")
         #expect(FileManager.default.fileExists(atPath: h.home.appending(path: Self.unitPath).path))
         #expect(FileManager.default.fileExists(atPath: h.home.appending(path: ".local/bin/headroomd").path))

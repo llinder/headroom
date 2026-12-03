@@ -479,12 +479,11 @@ enum SystemdUnit {
         /// manager's `XDG_CONFIG_HOME`.
         let candidates: [URL]
 
-        /// The copies `install` removes: every candidate but the unit's own.
+        /// The copies `install` removes: every candidate but the unit's own. With no answer from the manager there
+        /// are none, because the shell's `XDG_CONFIG_HOME` may be the manager's too (pam_env) and hold the live unit.
         var stale: [URL] {
-            switch choice {
-            case let .listed(unit), let .unconfirmed(unit): candidates.filter { $0.path != unit.path }
-            case .unlisted: []
-            }
+            guard case let .listed(unit) = choice else { return [] }
+            return candidates.filter { $0.path != unit.path }
         }
     }
 
@@ -621,8 +620,10 @@ extension Install {
         err: (String) -> Void
     ) -> Int32 {
         let unit: URL
+        let confirmed: Bool
         switch placement.choice {
-        case let .listed(placed), let .unconfirmed(placed): unit = placed
+        case let .listed(listed): (unit, confirmed) = (listed, true)
+        case let .unconfirmed(fallback): (unit, confirmed) = (fallback, false)
         case let .unlisted(unitPath):
             let directories = placement.candidates.map { $0.deletingLastPathComponent().path }
             err(
@@ -658,11 +659,19 @@ extension Install {
 
         let reload = systemctl(["daemon-reload"])
         guard reload == 0 else {
+            let next =
+                confirmed
+                ? "The unit is at \(unit.path).\n\(lingerHint(user: user)); then run: systemctl --user enable --now \(SystemdUnit.name)"
+                : """
+                The unit was written to \(unit.path), but with no manager to ask, its location couldn't be confirmed, \
+                and no other copy of it was removed.
+                \(lingerHint(user: user)); then, where `systemctl --user status` works, run \
+                `\(bin.appending(path: "headroom").path) install` again to put the unit where the manager reads it.
+                """
             err(
                 """
                 headroom: no systemd user manager answered (systemctl --user daemon-reload exited \(reload)), so the \
-                recorder isn't running. The unit is at \(unit.path).
-                \(lingerHint(user: user)); then run: systemctl --user enable --now \(SystemdUnit.name)
+                recorder isn't running. \(next)
                 """)
             return 1
         }

@@ -130,8 +130,11 @@ from (`systemctl --user show -p UnitPath`), so an `XDG_CONFIG_HOME` exported
 only in your shell profile, or set through `environment.d` or
 `import-environment`, doesn't move the unit: none of those reach the manager's
 unit search path. If the manager reads neither, `install` says so and installs
-nothing. A copy of the unit left in the other place is removed. Running
-`install` again upgrades in place. `--agents` adds the same hooks and MCP registration as on
+nothing. A copy of the unit left in the other place is removed, except when no
+manager answers (for example after `su -`): then the unit is written to
+`~/.config/systemd/user/`, nothing else is touched, and `install` asks you to
+run it again from a session where `systemctl --user` works. Running `install`
+again upgrades in place. `--agents` adds the same hooks and MCP registration as on
 macOS (see [Agent hooks](#agent-hooks)), pointing at `~/.local/bin/headroom`.
 The binaries are self-contained, so you can also build on one machine, copy the
 two files to another of the same architecture, and run `./headroom install`
