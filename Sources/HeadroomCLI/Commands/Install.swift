@@ -718,6 +718,14 @@ extension Install {
                 """)
             return 1
         }
+        if !confirmed {
+            err(
+                """
+                headroom: the user manager's unit search path couldn't be read (systemctl --user show -p UnitPath \
+                failed), so the unit was written to systemd's default, \(unit.path), unchecked, and no other copy of \
+                it was removed
+                """)
+        }
         // restart, not start: a reinstall must pick up the new binary.
         for command in [["enable", SystemdUnit.name], ["restart", SystemdUnit.name]] {
             let status = systemctl(command)

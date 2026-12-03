@@ -922,6 +922,17 @@ private final class Home {
         #expect(h.systemctlCalls == [["daemon-reload"]])
     }
 
+    /// The manager reloads, but its `UnitPath` couldn't be read: the install goes on, and says where it put the unit
+    /// without checking.
+    @Test func unreadSearchPathIsReported() throws {
+        let h = try Home()
+        h.placementOverride = SystemdUnit.placement(home: h.home, shellEnvironment: [:]) { _ in (1, "") }
+        let (code, _, err) = h.install(agents: false)
+        #expect(code == 0)
+        #expect(err.contains { $0.contains("couldn't be read") && $0.contains("\(h.unit.path), unchecked") })
+        #expect(h.systemctlCalls == [["daemon-reload"], ["enable", "headroomd.service"], ["restart", "headroomd.service"]])
+    }
+
     @Test func managerReadingNoCandidateInstallsNothing() throws {
         let h = try Home()
         let fm = FileManager.default
