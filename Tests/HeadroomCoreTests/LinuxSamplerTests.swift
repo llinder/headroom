@@ -110,6 +110,30 @@ private let gib: UInt64 = 1 << 30
         #expect(next.swapouts == 0, "a failed read must not turn into a spike")
     }
 
+    /// Runs `sample()` itself over a recorded /proc, so the pressure level has to come from the file it reads.
+    @Test func sampleReadsPressureFromProc() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appending(path: "headroom-psi-\(UUID().uuidString)")
+        try fm.createDirectory(at: root.appending(path: "pressure"), withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+        for name in ["meminfo", "vmstat"] {
+            try fm.copyItem(at: linuxFixtures.appending(path: "proc/\(name)"), to: root.appending(path: name))
+        }
+        let memory = root.appending(path: "pressure/memory")
+        func level(_ pressureFixture: String?) throws -> PressureLevel? {
+            try? fm.removeItem(at: memory)
+            if let pressureFixture {
+                try fm.copyItem(at: linuxFixtures.appending(path: pressureFixture), to: memory)
+            }
+            var sampler = MemorySampler(procRoot: root.path)
+            return sampler.sample()?.pressure
+        }
+        #expect(try level("proc/pressure/memory") == .normal)
+        #expect(try level("pressure/memory-warn") == .warn)
+        #expect(try level("pressure/memory-critical") == .critical)
+        #expect(try level(nil) == .normal, "no PSI: the fixture's 92% available memory decides")
+    }
+
     @Test func liveSampleIsSane() throws {
         var sampler = MemorySampler()
         let sampled = sampler.sample()

@@ -105,7 +105,11 @@ private func fixture(_ path: String) throws -> String {
         let groups = Classifier(rules: .defaults, currentUID: getuid()).classify(swept.map(\.identity))
         let claude = try #require(swept.first { $0.identity.key.pid == 500 }).identity
         #expect(claude.key.start == expectedStart, "the recorder roots the run on the key the hook spooled")
-        #expect(swept.allSatisfy { groups[$0.identity.key] == .agents }, "the shell and make run on the agent's behalf")
+        for pid: Int32 in [501, 502] {
+            let descendant = try #require(swept.first { $0.identity.key.pid == pid }, "pid \(pid) is in the sweep")
+            #expect(groups[descendant.identity.key] == .agents, "pid \(pid) runs on the agent's behalf")
+        }
+        #expect(swept.allSatisfy { groups[$0.identity.key] == .agents })
     }
 }
 #endif
