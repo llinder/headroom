@@ -677,6 +677,7 @@ private final class Home {
         let managerFails = placement(1, "")
         #expect(managerFails.unit == dotConfig, "no manager answered: systemd's default")
         #expect(managerFails.stale == [shellConfig])
+        #expect(placement(1, "XDG_CONFIG_HOME=/srv/cfg\n").unit == dotConfig, "a failed query's output isn't trusted")
 
         #expect(placement(0, "XDG_CONFIG_HOME=rel/cfg\n").unit == dotConfig, "a relative XDG_CONFIG_HOME is ignored")
         #expect(placement(0, "XDG_CONFIG_HOME=\n").unit == dotConfig)
