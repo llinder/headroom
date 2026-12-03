@@ -14,7 +14,11 @@ struct SamplingBenchmarkTests {
         var counter = ProcessSampler()
         let processCount = counter.sweep().count
         #endif
+        #if os(Linux)
+        let budget = budgetPerPass + budgetPerProcess * processCount
+        #else
         let budget = budgetPerProcess * processCount
+        #endif
 
         // The median of batch means, so one batch slowed by other tests running in parallel can't fail the run.
         let batches = 10
@@ -49,6 +53,11 @@ struct SamplingBenchmarkTests {
     // on a 16 vCPU Graviton3 host at load average 2–4, about 420 entries, half of them kernel threads: 8.2–8.5 ms
     // (about 20 µs each) with kernel threads cached, 11.0–11.3 ms without. 50 µs leaves about 2.5× headroom.
     private let budgetPerProcess = Duration.microseconds(50)
+    // A pass also has a cost that doesn't grow with the process count: /proc/stat, meminfo, vmstat, diskstats, the
+    // PSI files, statvfs and the pipeline itself. In a container with its own pid namespace (5 or 6 entries) it is
+    // nearly the whole pass, which measured 0.94–1.8 ms on the same host, so a per-entry budget alone fails there.
+    // 5 ms keeps about 2.9× headroom in the container and adds about a quarter to the host's budget.
+    private let budgetPerPass = Duration.milliseconds(5)
     #else
     private let budgetPerProcess = Duration.microseconds(20)
     #endif
