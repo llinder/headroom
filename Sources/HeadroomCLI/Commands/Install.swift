@@ -654,8 +654,12 @@ extension Install {
             return 1
         }
         // An earlier install may have written the unit where the manager doesn't look. Left there, it outlives
-        // every later install and uninstall.
-        for stale in placement.stale { removeUnit(stale, err: err) }
+        // every later install and uninstall. A candidate that is the new unit under another name (a symlinked
+        // directory) stays.
+        let unitFile = SystemdUnit.resolvedPath(unit.path)
+        for stale in placement.stale where SystemdUnit.resolvedPath(stale.path) != unitFile {
+            removeUnit(stale, err: err)
+        }
 
         let reload = systemctl(["daemon-reload"])
         guard reload == 0 else {

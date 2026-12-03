@@ -828,6 +828,31 @@ private final class Home {
         #expect((try? fm.destinationOfSymbolicLink(atPath: staleWants.path)) == nil)
     }
 
+    /// `~/.config` linked to the manager's config home (S6): the "stale" copy under the other name is the unit just
+    /// written, and it stays, with its enable link.
+    @Test func aStaleCopyThatIsTheUnitItselfStays() throws {
+        let h = try Home()
+        let fm = FileManager.default
+        let mgr = h.dir.appending(path: "mgr")
+        let mgrUnit = mgr.appending(path: "systemd/user/headroomd.service")
+        let wants = mgr.appending(path: "systemd/user/default.target.wants/headroomd.service")
+        try fm.createDirectory(at: wants.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try fm.createSymbolicLink(at: h.home.appending(path: ".config"), withDestinationURL: mgr)
+        try Data("old unit".utf8).write(to: mgrUnit)
+        try fm.createSymbolicLink(at: wants, withDestinationURL: mgrUnit)
+        h.placementOverride = SystemdUnit.placement(home: h.home, shellEnvironment: [:]) { args in
+            args == ["show-environment"]
+                ? (0, "HOME=\(h.home.path)\nXDG_CONFIG_HOME=\(mgr.path)\n")
+                : (0, "\(mgr.path)/systemd/user.control \(mgr.path)/systemd/user /usr/lib/systemd/user\n")
+        }
+        #expect(h.placement.stale.map(\.path) == [mgrUnit.path], "the same file, under the manager's name for it")
+        let (code, _, err) = h.install(agents: false)
+        #expect(code == 0)
+        #expect(err.isEmpty)
+        #expect(try String(contentsOf: mgrUnit, encoding: .utf8).contains("ExecStart="), "the new unit is still there")
+        #expect((try? fm.destinationOfSymbolicLink(atPath: wants.path)) != nil, "and so is its enable link")
+    }
+
     /// `su -`, `sudo -iu` or ssh without `XDG_RUNTIME_DIR`: no manager answers, and the shell's `XDG_CONFIG_HOME`
     /// is the manager's own (pam_env), where the working unit is (S5).
     @Test func unansweredManagerRemovesNoOtherCopy() throws {
