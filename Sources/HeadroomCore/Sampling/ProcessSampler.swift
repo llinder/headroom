@@ -81,6 +81,10 @@ public struct ProcessSampler {
     private let procRoot: String
     private let ticksPerSecond: UInt64
     private let ioOwner: UInt32?
+    /// Kernel threads seen on the last sweep. A host has a few hundred, almost all permanent, and reading each
+    /// one's `stat` only to skip it was about a fifth of a pass. A pid leaves the set when it disappears from
+    /// /proc; one reused in between would need the pid space (4M on 64-bit) to wrap within a sweep interval.
+    private var kernelThreads: Set<Int32> = []
     #endif
     private var previous: [ProcessKey: Totals] = [:]
     private var identities: [ProcessKey: ProcessIdentity] = [:]
@@ -298,12 +302,23 @@ extension ProcessSampler {
         nextPrevious.reserveCapacity(pids.count)
         var nextIdentities: [ProcessKey: ProcessIdentity] = [:]
         nextIdentities.reserveCapacity(pids.count)
+        var nextKernelThreads: Set<Int32> = []
+        nextKernelThreads.reserveCapacity(kernelThreads.count)
 
         for pid in pids {
+            if kernelThreads.contains(pid) {
+                nextKernelThreads.insert(pid)
+                continue
+            }
             let dir = "\(procRoot)/\(pid)"
             // A missing stat or status means the process exited mid-sweep.
-            guard let stat = LinuxProc.readString(dir + "/stat", singleOpen: true).flatMap({ LinuxProc.pidStat($0) }), !stat.isKernelThread,
-                let status = LinuxProc.readString(dir + "/status", singleOpen: true).flatMap({ LinuxProc.pidStatus($0) })
+            guard let stat = LinuxProc.readString(dir + "/stat", singleOpen: true).flatMap({ LinuxProc.pidStat($0) })
+            else { continue }
+            if stat.isKernelThread {
+                nextKernelThreads.insert(pid)
+                continue
+            }
+            guard let status = LinuxProc.readString(dir + "/status", singleOpen: true).flatMap({ LinuxProc.pidStatus($0) })
             else { continue }
             let key = ProcessKey(
                 pid: pid, start: Self.startMicros(bootTime: bootTime, starttime: stat.starttime, ticksPerSecond: ticksPerSecond))
@@ -331,6 +346,7 @@ extension ProcessSampler {
         }
         previous = nextPrevious
         identities = nextIdentities
+        kernelThreads = nextKernelThreads
         previousSweep = sweepTime
         return usages
     }

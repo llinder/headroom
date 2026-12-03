@@ -461,6 +461,29 @@ private let gib: UInt64 = 1 << 30
         #expect(next.diskReadBytes == 8192 && next.diskWriteBytes == 4096)
     }
 
+    @Test func kernelThreadsAreSkippedWithoutRereadingUntilTheyExit() throws {
+        let root = try scratchTree()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fm = FileManager.default
+        let kthread = root.appending(path: "2")
+        func becomeUserProcess() throws {
+            try? fm.removeItem(at: kthread)
+            try fm.createDirectory(at: kthread, withIntermediateDirectories: true)
+            for name in ["stat", "status", "cmdline", "cgroup"] {
+                try Data(contentsOf: root.appending(path: "779618/\(name)")).write(to: kthread.appending(path: name))
+            }
+        }
+        var sampler = ProcessSampler(procRoot: root.path, ticksPerSecond: 100)
+        func sweptPids() -> Set<Int32> { Set(sampler.sweep().map(\.identity.key.pid)) }
+        #expect(!sweptPids().contains(2))
+        try becomeUserProcess()
+        #expect(!sweptPids().contains(2), "a pid known to be a kernel thread isn't read again")
+        try fm.removeItem(at: kthread)
+        #expect(!sweptPids().contains(2))
+        try becomeUserProcess()
+        #expect(sweptPids().contains(2), "once the pid was gone, it is read afresh")
+    }
+
     @Test func pidReuseIsANewProcess() throws {
         let root = try scratchTree()
         defer { try? FileManager.default.removeItem(at: root) }
