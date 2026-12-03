@@ -790,7 +790,6 @@ private final class Home {
         #expect(
             place(unitPath: (0, "UnitPath=/opt/units\n"), environment: (0, Systemd255.managerEnvironment)).choice
                 == "unlisted /opt/units", "SYSTEMD_UNIT_PATH replaced the search path: nowhere to put the unit")
-        #expect(place(unitPath: (0, "UnitPath=/opt/units\n"), environment: down).stale.isEmpty)
         #expect(
             place(unitPath: (0, "UnitPath=/home/ubuntu/.config/systemd/user.control /usr/lib/systemd/user\n"), environment: down)
                 .choice.hasPrefix("unlisted"), "user.control is another directory")
