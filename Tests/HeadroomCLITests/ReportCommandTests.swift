@@ -73,6 +73,18 @@ private final class Fixture {
         #expect(result.err.first?.contains("needs macOS") == true)
         #expect(result.err.first?.contains(f.paths.database.path) == true)
         #expect(!FileManager.default.fileExists(atPath: result.file.path))
+        #expect(result.err.first?.contains(".backup") == true, "a plain copy can miss what is still in the WAL")
+    }
+
+    @Test func macOSHintNamesTheMachineTheReportPicked() throws {
+        let f = try Fixture()
+        let picked = f.run(machine: String(other.machineId.prefix(6)))
+        #expect(picked.err.first?.contains("--machine \(other.machineId.prefix(8))") == true)
+        let stranger = MachineInfo(
+            model: "x", chip: "", serialHash: "z", perfCores: 1, effCores: 0, ramBytes: 1, diskBytes: 0)
+        let fallback = f.run(current: stranger)
+        #expect(fallback.err.first?.contains("--machine \(machine.machineId.prefix(8))") == true, "the most recent machine")
+        #expect(fallback.err.first?.contains(stranger.machineId.prefix(8)) == false)
     }
     #endif
 

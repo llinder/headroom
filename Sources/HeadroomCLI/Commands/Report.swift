@@ -51,6 +51,17 @@ enum Report {
             model = try ReportModel.build(
                 queries: queries, machineId: id, from: range.start, to: range.end, config: config, tiers: tiers,
                 baseline: baseline, calendar: calendar, now: now, currentMachine: current)
+            #if os(Linux)
+            // The PDF is drawn with CoreGraphics and CoreText. The data is complete, so a Mac can render it. The
+            // database is in WAL mode, so a plain copy while the recorder runs can miss recent pages; `.backup`
+            // takes a consistent copy.
+            _ = model
+            err(
+                "headroom: the PDF report needs macOS; copy the database to a Mac with "
+                    + "`sqlite3 '\(paths.database.path)' \".backup headroom.db\"` and run "
+                    + "`HEADROOM_ROOT=<its folder> headroom report --machine \(id.prefix(8))` there")
+            return 1
+            #endif
         } catch {
             switch error {
             case let .open(message), let .sqlite(_, message): err("database unreadable: \(message)")
@@ -58,14 +69,7 @@ enum Report {
             return 1
         }
 
-        #if os(Linux)
-        // The PDF is drawn with CoreGraphics and CoreText. The data is complete, so a Mac can render it.
-        _ = model
-        err(
-            "headroom: the PDF report needs macOS; copy \(paths.database.path) to a Mac and run "
-                + "`HEADROOM_ROOT=<its folder> headroom report --machine \(current.machineId.prefix(8))` there")
-        return 1
-        #else
+        #if !os(Linux)
         let url = URL(filePath: file ?? defaultFileName(now: now, calendar: calendar))
         do {
             try PDFReport.render(model, to: url)
