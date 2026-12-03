@@ -326,11 +326,16 @@ private let gib: UInt64 = 1 << 30
             }
         }
         // The test process's own maps change between two reads while other tests run in parallel. An idle child's
-        // smaps, about 12 KB of per-mapping records, holds still, except for the proportional-set counters of its
-        // shared libraries, which move whenever another process maps or unmaps them. Those lines are left out of
-        // the comparison: a reader that stops early still loses whole records.
+        // smaps, about 12 KB of per-mapping records, keeps its mappings, but its page counters (Rss, Pss, Shared_*,
+        // Private_*, Referenced) move whenever another process maps or unmaps the same shared libraries. Only what
+        // describes each mapping is compared, its header line, sizes and flags: a reader that stops early still loses
+        // whole records.
         func steady(_ bytes: [UInt8]) -> [Substring] {
-            String(decoding: bytes, as: UTF8.self).split(separator: "\n").filter { !$0.hasPrefix("Pss") }
+            let kept: Set<Substring> = ["Size:", "KernelPageSize:", "MMUPageSize:", "VmFlags:"]
+            return String(decoding: bytes, as: UTF8.self).split(separator: "\n").filter { line in
+                let key = line.prefix { $0 != " " }
+                return !key.hasSuffix(":") || kept.contains(key)
+            }
         }
         let sleep = try #require(
             (ProcessInfo.processInfo.environment["PATH"] ?? "/usr/bin:/bin").split(separator: ":").map { "\($0)/sleep" }
@@ -349,7 +354,7 @@ private let gib: UInt64 = 1 << 30
             usleep(20_000)
         }
         try #require(loaded > 4096, "\(path) must be over a page to test anything")
-        // Reclaim can still move a counter between two reads, so allow a few tries.
+        // A mapping can still change between two reads (a VMA split or merged), so allow a few tries.
         var matched = false
         var last: (read: Int, eof: Int) = (0, 0)
         for attempt in 0..<10 where !matched {
