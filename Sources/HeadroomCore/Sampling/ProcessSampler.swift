@@ -64,6 +64,11 @@ public struct ProcessSampler {
         var cpu: Double
         var diskRead: UInt64
         var diskWrite: UInt64
+        #if os(Linux)
+        /// False when `io` couldn't be read, so the disk totals are no baseline: the next readable `io` holds the
+        /// process's whole lifetime of I/O, not one interval's.
+        var hasIO = true
+        #endif
     }
 
     #if os(macOS)
@@ -314,12 +319,15 @@ extension ProcessSampler {
                     identity: identity,
                     cpuSeconds: Self.delta(previous: previous, key: key, total: total, previousSweep: previousSweep),
                     footprint: status.footprint,
-                    diskReadBytes: io.flatMap { io in prior.map { counterDelta($0.diskRead, io.read) } } ?? 0,
+                    diskReadBytes: io.flatMap { io in
+                        prior.flatMap { $0.hasIO ? counterDelta($0.diskRead, io.read) : nil }
+                    } ?? 0,
                     diskWriteBytes: io.map {
-                        Self.writeDelta(prior: prior, key: key, total: $0.write, previousSweep: previousSweep)
+                        prior?.hasIO == false
+                            ? 0 : Self.writeDelta(prior: prior, key: key, total: $0.write, previousSweep: previousSweep)
                     } ?? 0,
                     attributed: true))
-            nextPrevious[key] = Totals(cpu: total, diskRead: io?.read ?? 0, diskWrite: io?.write ?? 0)
+            nextPrevious[key] = Totals(cpu: total, diskRead: io?.read ?? 0, diskWrite: io?.write ?? 0, hasIO: io != nil)
         }
         previous = nextPrevious
         identities = nextIdentities

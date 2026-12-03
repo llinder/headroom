@@ -443,6 +443,24 @@ private let gib: UInt64 = 1 << 30
         #expect(try #require(second[1238]).diskWriteBytes == 0, "no io file: no disk attribution")
     }
 
+    /// A process that starts as root and drops to the user's uid has no readable `io` at first. When it becomes
+    /// readable, the counters cover the whole lifetime, so that sweep sets the baseline and reports nothing.
+    @Test func ioThatBecomesReadableStartsABaseline() throws {
+        let root = try scratchTree()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let io = root.appending(path: "1238/io")
+        #expect(!FileManager.default.fileExists(atPath: io.path), "the fixture's 1238 has no io file")
+        var sampler = ProcessSampler(procRoot: root.path, ticksPerSecond: 100)
+        func usage() throws -> ProcessUsage { try #require(sampler.sweep().first { $0.identity.key.pid == 1238 }) }
+        _ = try usage()
+        try "read_bytes: 900000000\nwrite_bytes: 700000000\n".write(to: io, atomically: true, encoding: .utf8)
+        let first = try usage()
+        #expect(first.diskReadBytes == 0 && first.diskWriteBytes == 0, "lifetime I/O is not one interval's")
+        try "read_bytes: 900008192\nwrite_bytes: 700004096\n".write(to: io, atomically: true, encoding: .utf8)
+        let next = try usage()
+        #expect(next.diskReadBytes == 8192 && next.diskWriteBytes == 4096)
+    }
+
     @Test func pidReuseIsANewProcess() throws {
         let root = try scratchTree()
         defer { try? FileManager.default.removeItem(at: root) }
