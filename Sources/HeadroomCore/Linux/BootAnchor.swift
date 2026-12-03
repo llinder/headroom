@@ -22,14 +22,16 @@ enum BootAnchor {
     }
 
     static func bootTime(procRoot: String, anchor: URL?) -> UInt64? {
+        // The boot id and the anchor are a line each; /proc/stat grows with the core count, and every hook start
+        // pays for it. It is read only when this boot has no anchor yet.
+        let bootID = anchor == nil
+            ? nil
+            : LinuxProc.readString(procRoot + "/sys/kernel/random/boot_id")?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let anchor, let bootID, !bootID.isEmpty, let stored = stored(anchor, bootID: bootID) { return stored }
         guard let live = LinuxProc.readString(procRoot + "/stat").flatMap({ LinuxProc.bootTime(stat: $0) }) else {
             return nil
         }
-        guard let anchor,
-            let bootID = LinuxProc.readString(procRoot + "/sys/kernel/random/boot_id")?
-                .trimmingCharacters(in: .whitespacesAndNewlines), !bootID.isEmpty
-        else { return live }
-        if let stored = stored(anchor, bootID: bootID) { return stored }
+        guard let anchor, let bootID, !bootID.isEmpty else { return live }
         // Written whole to a temporary file, then linked into place: link(2) fails if another process got there
         // first, and its value wins. A file from an earlier boot is replaced.
         let temp = anchor.deletingLastPathComponent().appending(path: ".headroom-boot-\(getpid())-\(UUID().uuidString)")

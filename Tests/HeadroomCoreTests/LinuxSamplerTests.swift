@@ -524,6 +524,11 @@ private let gib: UInt64 = 1 << 30
         #expect(try hookKey(["XDG_RUNTIME_DIR": runtime.path]) == before, "a hook started after the step joins the recorder's key")
         #expect(try hookKey([:]) != before, "without the runtime directory a hook can only key on the live btime")
 
+        let stat = root.appending(path: "stat")
+        try fm.moveItem(at: stat, to: root.appending(path: "stat.away"))
+        #expect(BootAnchor.bootTime(procRoot: root.path, anchor: anchor) == bootTime, "an anchored read skips /proc/stat")
+        try fm.moveItem(at: root.appending(path: "stat.away"), to: stat)
+
         try "6f1c0d6e-2222-4d2e-9a0b-000000000002\n".write(
             to: root.appending(path: "sys/kernel/random/boot_id"), atomically: true, encoding: .utf8)
         #expect(BootAnchor.bootTime(procRoot: root.path, anchor: anchor) == bootTime + 30, "a new boot takes a new anchor")
