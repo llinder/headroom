@@ -123,12 +123,15 @@ make build && .build/release/headroom install --agents   # recorder and agent ho
 `install` copies `headroom` and `headroomd` to `~/.local/bin`, writes the
 systemd user unit `~/.config/systemd/user/headroomd.service`, then runs
 `systemctl --user daemon-reload`, `enable` and `restart`. When the user
-manager's own environment has `XDG_CONFIG_HOME` (set through pam_env or
-`/etc/environment`, as `systemctl --user show-environment` shows), the unit
-goes under `$XDG_CONFIG_HOME/systemd/user/` instead. One exported only in your
-shell profile doesn't count, because the manager never reads it. A copy of the
-unit left in the other place is removed. Running `install` again upgrades in
-place. `--agents` adds the same hooks and MCP registration as on
+manager itself was started with `XDG_CONFIG_HOME` (through pam_env or a
+`user@.service` drop-in), the unit goes under `$XDG_CONFIG_HOME/systemd/user/`
+instead. `install` asks the manager which of these directories it reads units
+from (`systemctl --user show -p UnitPath`), so an `XDG_CONFIG_HOME` exported
+only in your shell profile, or set through `environment.d` or
+`import-environment`, doesn't move the unit: none of those reach the manager's
+unit search path. If the manager reads neither, `install` says so and installs
+nothing. A copy of the unit left in the other place is removed. Running
+`install` again upgrades in place. `--agents` adds the same hooks and MCP registration as on
 macOS (see [Agent hooks](#agent-hooks)), pointing at `~/.local/bin/headroom`.
 The binaries are self-contained, so you can also build on one machine, copy the
 two files to another of the same architecture, and run `./headroom install`
@@ -212,7 +215,7 @@ headroom uninstall
 ```
 
 Disables and stops the unit, deletes the unit file (from `~/.config/systemd/user/`
-and from under any `XDG_CONFIG_HOME` the manager or your shell has) and both
+and from under any `XDG_CONFIG_HOME` that `systemctl --user show-environment` or your shell has) and both
 binaries, reloads the user manager, and removes the hooks and MCP registration as on macOS. Your data in
 `~/.local/share/headroom/` is kept. Linger is left as it is; run
 `loginctl disable-linger "$USER"` if you turned it on only for headroom.

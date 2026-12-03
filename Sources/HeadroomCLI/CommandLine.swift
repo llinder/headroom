@@ -291,13 +291,13 @@ func run(_ args: [String], out: (String) -> Void, err: (String) -> Void) -> Int3
             return 1
         }
         #if os(Linux)
-        let units = SystemdUnit.placement(
+        let placement = SystemdUnit.placement(
             home: FileManager.default.homeDirectoryForCurrentUser, shellEnvironment: ProcessInfo.processInfo.environment,
-            manager: Install.managerEnvironment)
+            systemctl: Install.systemctlOutput)
         return Install.run(
             agents: agents, home: FileManager.default.homeDirectoryForCurrentUser,
             sourceDir: executable.resolvingSymlinksInPath().deletingLastPathComponent(),
-            dataDirectory: Paths.standard().root, unit: units.unit, staleUnits: units.stale,
+            dataDirectory: Paths.standard().root, placement: placement,
             user: Install.userName(uid: getuid()),
             lingerDirectory: URL(filePath: "/var/lib/systemd/linger", directoryHint: .isDirectory), now: Date(),
             systemctl: Install.systemctl, runner: Install.runProcess, find: Install.which, out: out, err: err)
@@ -309,12 +309,12 @@ func run(_ args: [String], out: (String) -> Void, err: (String) -> Void) -> Int3
         #endif
     case .uninstall:
         #if os(Linux)
-        let units = SystemdUnit.placement(
+        let placement = SystemdUnit.placement(
             home: FileManager.default.homeDirectoryForCurrentUser, shellEnvironment: ProcessInfo.processInfo.environment,
-            manager: Install.managerEnvironment)
+            systemctl: Install.systemctlOutput)
         return Install.uninstall(
             home: FileManager.default.homeDirectoryForCurrentUser, dataDirectory: Paths.standard().root,
-            units: [units.unit] + units.stale, now: Date(), systemctl: Install.systemctl, runner: Install.runProcess,
+            units: placement.candidates, now: Date(), systemctl: Install.systemctl, runner: Install.runProcess,
             find: Install.which, out: out, err: err)
         #else
         return Install.uninstall(

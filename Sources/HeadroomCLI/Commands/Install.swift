@@ -463,29 +463,82 @@ enum SystemdUnit {
         configHome.appending(path: "systemd/user/\(name)")
     }
 
-    /// Where the unit goes, and the other places an earlier install may have left one.
-    ///
-    /// The user manager reads units from `$XDG_CONFIG_HOME/systemd/user`, taking `XDG_CONFIG_HOME` from its own
-    /// environment (`user@.service`, PAM), not from shell profiles, so the variable comes from
-    /// `systemctl --user show-environment` (`manager`), not from the shell that runs `install`. When no manager
-    /// answers, or its value is missing or relative, the unit goes to `~/.config/systemd/user`. The shell's
-    /// `XDG_CONFIG_HOME` is only a place an earlier version of `install` wrote to.
-    static func placement(
-        home: URL, shellEnvironment: [String: String], manager: () -> (status: Int32, stdout: String)
-    ) -> (unit: URL, stale: [URL]) {
-        let fallback = home.appending(path: ".config", directoryHint: .isDirectory)
-        let answer = manager()
-        let managerConfig = answer.status == 0 ? environmentValue("XDG_CONFIG_HOME", in: answer.stdout) : nil
-        let unit = url(configHome: absoluteDirectory(managerConfig) ?? fallback)
-        let candidates = [fallback, absoluteDirectory(shellEnvironment["XDG_CONFIG_HOME"])].compactMap { $0 }
-            .map { url(configHome: $0) }
-        var stale: [URL] = []
-        for candidate in candidates where candidate.standardizedFileURL != unit.standardizedFileURL
-            && !stale.contains(where: { $0.standardizedFileURL == candidate.standardizedFileURL })
-        {
-            stale.append(candidate)
+    /// Where `install` puts the unit, as far as the user manager could be asked.
+    enum Choice: Equatable {
+        /// The manager reads units from this file's directory.
+        case listed(URL)
+        /// No manager answered, so this is systemd's default, `~/.config/systemd/user`, unchecked.
+        case unconfirmed(URL)
+        /// The manager answered, but its unit search path, printed here as it gave it, has none of the candidates.
+        case unlisted(unitPath: String)
+    }
+
+    struct Placement: Equatable {
+        let choice: Choice
+        /// Every place a unit of ours may be, in the order they are tried: `~/.config`, then the shell's and the
+        /// manager's `XDG_CONFIG_HOME`.
+        let candidates: [URL]
+
+        /// The copies `install` removes: every candidate but the unit's own.
+        var stale: [URL] {
+            switch choice {
+            case let .listed(unit), let .unconfirmed(unit): candidates.filter { $0.path != unit.path }
+            case .unlisted: []
+            }
         }
-        return (unit, stale)
+    }
+
+    /// The user manager reads units from the directories in its `UnitPath`. The user config directory there comes
+    /// from `XDG_CONFIG_HOME` in the manager's own process environment, which no command prints:
+    /// `show-environment` also lists what `environment.d`, `set-environment` and `import-environment` added, and
+    /// none of that reaches the search path. So each candidate, `~/.config` first, then the shell's and
+    /// `show-environment`'s `XDG_CONFIG_HOME`, is looked up in `UnitPath`, and the first one there is the unit's
+    /// place. `systemctl` runs `systemctl --user` with the given arguments.
+    static func placement(home: URL, shellEnvironment: [String: String], systemctl: Install.Runner) -> Placement {
+        let environment = systemctl(["show-environment"])
+        let managerConfig = environment.status == 0 ? environmentValue("XDG_CONFIG_HOME", in: environment.stdout) : nil
+        var candidates: [URL] = []
+        for configHome in [
+            home.appending(path: ".config", directoryHint: .isDirectory),
+            absoluteDirectory(shellEnvironment["XDG_CONFIG_HOME"]), absoluteDirectory(managerConfig),
+        ].compactMap({ $0 }) {
+            let unit = url(configHome: configHome).standardizedFileURL
+            if !candidates.contains(where: { $0.path == unit.path }) { candidates.append(unit) }
+        }
+        let query = systemctl(["show", "-p", "UnitPath", "--value"])
+        let unitPath = query.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard query.status == 0, !unitPath.isEmpty else {
+            return Placement(choice: .unconfirmed(candidates[0]), candidates: candidates)
+        }
+        guard let unit = candidates.first(where: { isListed($0.deletingLastPathComponent(), in: unitPath) }) else {
+            return Placement(choice: .unlisted(unitPath: unitPath), candidates: candidates)
+        }
+        return Placement(choice: .listed(unit), candidates: candidates)
+    }
+
+    /// `systemctl show` prints `UnitPath` space-separated and unquoted, so a directory is matched as a whole entry,
+    /// which also finds one with a space in its name. A symlink on either side (`~/.config` linked into a dotfiles
+    /// directory, `/home` linked to `/var/home`) is resolved before entries are compared.
+    static func isListed(_ directory: URL, in unitPath: String) -> Bool {
+        let path = directory.standardizedFileURL.path
+        if (" " + unitPath + " ").contains(" " + path + " ") { return true }
+        let resolved = resolvedPath(path)
+        return unitPath.split(separator: " ").contains { resolvedPath(String($0)) == resolved }
+    }
+
+    /// The path with every symlink in it resolved, as far as it exists; a missing tail is kept as written.
+    static func resolvedPath(_ path: String) -> String {
+        var existing = URL(filePath: path).standardizedFileURL
+        var missing: [String] = []
+        while existing.path != "/" {
+            if let real = realpath(existing.path, nil) {
+                defer { free(real) }
+                return missing.reversed().reduce(URL(filePath: String(cString: real))) { $0.appending(path: $1) }.path
+            }
+            missing.append(existing.lastPathComponent)
+            existing.deleteLastPathComponent()
+        }
+        return path
     }
 
     /// The XDG spec says to ignore a relative value.
@@ -531,10 +584,10 @@ extension Install {
         return process.terminationStatus
     }
 
-    /// The user manager's own environment, as `KEY=value` lines.
-    static func managerEnvironment() -> (status: Int32, stdout: String) {
+    /// Runs `systemctl --user` with the given arguments and returns its stdout, for queries.
+    static func systemctlOutput(_ arguments: [String]) -> (status: Int32, stdout: String) {
         guard let executable = which("systemctl") else { return (127, "") }
-        return runProcess([executable, "--user", "show-environment"])
+        return runProcess([executable, "--user"] + arguments)
     }
 
     /// Removes a unit file and the `enable` link to it next to it, which would dangle once the unit is gone.
@@ -563,10 +616,23 @@ extension Install {
     /// Without linger the user manager, and the recorder with it, stops when the last session ends: on a server
     /// reached over ssh that is the end of every session.
     static func run(
-        agents: Bool, home: URL, sourceDir: URL, dataDirectory: URL, unit: URL, staleUnits: [URL], user: String,
+        agents: Bool, home: URL, sourceDir: URL, dataDirectory: URL, placement: SystemdUnit.Placement, user: String,
         lingerDirectory: URL, now: Date, systemctl: ([String]) -> Int32, runner: Runner, find: (String) -> String?, out: (String) -> Void,
         err: (String) -> Void
     ) -> Int32 {
+        let unit: URL
+        switch placement.choice {
+        case let .listed(placed), let .unconfirmed(placed): unit = placed
+        case let .unlisted(unitPath):
+            let directories = placement.candidates.map { $0.deletingLastPathComponent().path }
+            err(
+                """
+                install failed: the systemd user manager reads units from none of \
+                \(directories.joined(separator: ", ")), so nothing was installed. Its unit search path is: \(unitPath)
+                (SYSTEMD_UNIT_PATH set for the manager replaces the usual one)
+                """)
+            return 1
+        }
         let fm = FileManager.default
         let bin = home.appending(path: ".local/bin")
         do {
@@ -588,7 +654,7 @@ extension Install {
         }
         // An earlier install may have written the unit where the manager doesn't look. Left there, it outlives
         // every later install and uninstall.
-        for stale in staleUnits { removeUnit(stale, err: err) }
+        for stale in placement.stale { removeUnit(stale, err: err) }
 
         let reload = systemctl(["daemon-reload"])
         guard reload == 0 else {
