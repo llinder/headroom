@@ -1,3 +1,5 @@
+// These parse IOKit power-source descriptions; the Linux reader has its own tests in LinuxSamplerTests.
+#if os(macOS)
 import Foundation
 import Testing
 
@@ -69,3 +71,4 @@ import Testing
         if let reading = BatterySampler.read() { #expect(reading.percent <= 100) }
     }
 }
+#endif

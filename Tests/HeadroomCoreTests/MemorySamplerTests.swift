@@ -1,3 +1,5 @@
+// These drive the Mach VM counters; the Linux sampler has its own tests in LinuxSamplerTests.
+#if os(macOS)
 import Foundation
 import Testing
 
@@ -68,3 +70,4 @@ import Testing
         #expect(next?.swapouts == 0)
     }
 }
+#endif

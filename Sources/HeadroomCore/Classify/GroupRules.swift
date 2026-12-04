@@ -18,7 +18,11 @@ public enum WorkloadGroup: String, Codable, CaseIterable, Sendable {
         case .ide: "IDE & editors"
         case .browsers: "Browsers"
         case .communication: "Communication"
+        #if os(Linux)
+        case .system: "Linux system"
+        #else
         case .system: "macOS system"
+        #endif
         case .other: "Other"
         }
     }
@@ -45,7 +49,11 @@ public enum ReportGroup: String, CaseIterable, Sendable {
         case .agents: "AI agents"
         case .ide: "IDE & editors"
         case .everydayApps: "Everyday apps"
+        #if os(Linux)
+        case .system: "Linux system"
+        #else
         case .system: "macOS system"
+        #endif
         }
     }
 }
@@ -69,6 +77,7 @@ public struct GroupRules: Codable, Sendable, Equatable {
         self.rules = rules
     }
 
+    #if os(macOS)
     public static let defaults = GroupRules(rules: [
         GroupRule(group: .containers, names: [
             "com.apple.Virtualization.VirtualMachine", "vfkit", "qemu-*", "com.docker.*",
@@ -94,6 +103,35 @@ public struct GroupRules: Codable, Sendable, Equatable {
         ]),
         GroupRule(group: .communication, names: ["Slack*", "zoom.us", "Microsoft Teams*"]),
     ])
+    #elseif os(Linux)
+    // Container engines and their shims: the processes inside a container are matched by cgroup instead, and the
+    // shim is their parent, so anything that escapes the cgroup check still inherits the group.
+    public static let defaults = GroupRules(rules: [
+        GroupRule(group: .containers, names: [
+            "dockerd", "containerd", "containerd-shim*", "docker-proxy", "docker", "runc", "crun", "buildkitd",
+            "kind", "podman", "conmon", "qemu-*", "limactl", "colima",
+        ]),
+        GroupRule(group: .goBuilds, names: [
+            "go", "compile", "link", "asm", "cgo", "vet", "*.test", "golangci-lint", "gopls",
+        ]),
+        GroupRule(
+            group: .agents,
+            names: ["claude", "codex"],
+            pathPrefixes: [
+                "~/.claude/", "~/.local/share/claude/",
+                "/usr/lib/node_modules/@anthropic-ai/claude-code", "/usr/local/lib/node_modules/@anthropic-ai/claude-code",
+                "/usr/lib/node_modules/@openai/codex", "/usr/local/lib/node_modules/@openai/codex",
+            ]),
+        GroupRule(
+            group: .ide,
+            names: ["goland", "idea", "code", "zed", "zeditor"],
+            pathPrefixes: ["~/.vscode-server/", "~/.cursor-server/", "/usr/share/code/"]),
+        GroupRule(group: .browsers, names: [
+            "chrome", "chromium*", "google-chrome*", "firefox*", "brave*",
+        ]),
+        GroupRule(group: .communication, names: ["slack", "zoom", "teams*", "discord"]),
+    ])
+    #endif
 
     /// The file holds only the user's own rules, matched before the defaults, so a future release's new
     /// defaults still apply. It is never written: a missing file means defaults only, and an invalid one is

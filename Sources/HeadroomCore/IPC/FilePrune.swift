@@ -1,4 +1,8 @@
+#if canImport(Darwin)
 import Darwin
+#else
+import Glibc
+#endif
 import Foundation
 
 public enum FilePrune {
@@ -16,14 +20,27 @@ public enum FilePrune {
         defer { closedir(dir) }
         var deleted = 0
         while let entry = readdir(dir) {
+            #if os(Linux)
+            // glibc's dirent has no d_namlen; the name is NUL-terminated.
+            let name = withUnsafeBytes(of: entry.pointee.d_name) { raw in
+                String(decoding: raw.prefix { $0 != 0 }, as: UTF8.self)
+            }
+            #else
             let name = withUnsafeBytes(of: entry.pointee.d_name) { raw in
                 String(decoding: raw.prefix(Int(entry.pointee.d_namlen)), as: UTF8.self)
             }
+            #endif
             guard name != ".", name != ".." else { continue }
             var st = stat()
+            #if os(Linux)
+            guard fstatat(fd, name, &st, AT_SYMLINK_NOFOLLOW) == 0, st.st_mode & S_IFMT == S_IFREG,
+                Double(st.st_mtim.tv_sec) < now - maxAge
+            else { continue }
+            #else
             guard fstatat(fd, name, &st, AT_SYMLINK_NOFOLLOW) == 0, st.st_mode & S_IFMT == S_IFREG,
                 Double(st.st_mtimespec.tv_sec) < now - maxAge
             else { continue }
+            #endif
             if unlinkat(fd, name, 0) == 0 { deleted += 1 }
         }
         return deleted

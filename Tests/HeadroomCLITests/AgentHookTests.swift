@@ -1,4 +1,8 @@
+#if canImport(Darwin)
 import Darwin
+#else
+import Glibc
+#endif
 import Foundation
 import Testing
 
@@ -203,6 +207,9 @@ private let releaseBinary: URL? = {
         #expect(snippet.contains("$HOME/.local/bin/headroom"))
     }
 
+    /// Every Mac has zsh; a Linux machine may not, and the snippet is only offered to zsh users.
+    private static let zshAvailable = FileManager.default.isExecutableFile(atPath: "/bin/zsh")
+
     /// Runs the snippet in a real zsh against a stub `headroom` so the quoting and word splitting are exercised.
     private func runSnippet(command: String, elapsed: Double, stub: Bool = true) throws -> (log: String, stderr: String) {
         let home = try scratchDirectory()
@@ -239,11 +246,11 @@ private let releaseBinary: URL? = {
         return fields[1]
     }
 
-    @Test func snippetRecordsLongCommandWithFirstWordOnly() throws {
+    @Test(.enabled(if: Self.zshAvailable, "needs /bin/zsh")) func snippetRecordsLongCommandWithFirstWordOnly() throws {
         #expect(try recordedExe("go test ./... -run 'a b'") == "go")
     }
 
-    @Test func snippetSkipsEnvAssignmentsAndRedirections() throws {
+    @Test(.enabled(if: Self.zshAvailable, "needs /bin/zsh")) func snippetSkipsEnvAssignmentsAndRedirections() throws {
         #expect(try recordedExe("API_KEY=s3cr3t go test ./x") == "go")
         #expect(try recordedExe("A=1 B=2 make") == "make")
         #expect(try recordedExe(">/tmp/f make") == "make")
@@ -255,16 +262,16 @@ private let releaseBinary: URL? = {
         #expect(!log.contains("s3cr3t"))
     }
 
-    @Test func snippetIgnoresShortCommands() throws {
+    @Test(.enabled(if: Self.zshAvailable, "needs /bin/zsh")) func snippetIgnoresShortCommands() throws {
         #expect(try recordedExe("ls", elapsed: 5) == nil)
     }
 
-    @Test func snippetThreshold() throws {
+    @Test(.enabled(if: Self.zshAvailable, "needs /bin/zsh")) func snippetThreshold() throws {
         #expect(try recordedExe("go", elapsed: 29.9) == nil)
         #expect(try recordedExe("go", elapsed: 30.1) == "go")
     }
 
-    @Test func snippetIsQuietWhenHeadroomIsMissing() throws {
+    @Test(.enabled(if: Self.zshAvailable, "needs /bin/zsh")) func snippetIsQuietWhenHeadroomIsMissing() throws {
         let (log, stderr) = try runSnippet(command: "go test", elapsed: 45, stub: false)
         #expect(log.isEmpty)
         #expect(stderr.isEmpty)

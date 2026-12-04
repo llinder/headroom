@@ -1,6 +1,12 @@
+#if canImport(Darwin)
 import Darwin
+#else
+import Glibc
+#endif
 import Foundation
+#if canImport(IOKit)
 import IOKit
+#endif
 
 public struct DiskReading: Sendable, Equatable {
     public var capacity: UInt64
@@ -74,6 +80,7 @@ public struct DiskSampler {
             readOps: delta(\.readOps), writeOps: delta(\.writeOps))
     }
 
+    #if os(macOS)
     private static func readSpace() -> DiskSpace? {
         var stats = statfs()
         guard statfs(dataVolume, &stats) == 0 else { return nil }
@@ -127,4 +134,5 @@ public struct DiskSampler {
         else { return false }
         return characteristics["Physical Interconnect Location"] as? String == "Internal"
     }
+    #endif
 }

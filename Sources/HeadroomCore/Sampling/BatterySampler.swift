@@ -1,5 +1,7 @@
 import Foundation
+#if canImport(IOKit)
 import IOKit.ps
+#endif
 
 public struct BatteryReading: Sendable, Equatable {
     /// 0–100.
@@ -14,6 +16,7 @@ public struct BatteryReading: Sendable, Equatable {
     }
 }
 
+#if os(macOS)
 public enum BatterySampler {
     /// The internal battery, or nil on a Mac without one. One call to powerd, about 40 µs on an M4 Pro.
     public static func read() -> BatteryReading? {
@@ -46,3 +49,4 @@ public enum BatterySampler {
         return nil
     }
 }
+#endif

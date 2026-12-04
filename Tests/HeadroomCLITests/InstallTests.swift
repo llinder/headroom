@@ -22,6 +22,7 @@ private func commands(_ data: Data, event: String = "SessionStart") throws -> [S
 }
 
 @Suite struct HookConfigTests {
+    #if os(macOS)
     @Test func plistKeys() throws {
         let data = try LaunchAgent.plist(binary: "/opt/headroomd")
         let plist = try #require(try PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any])
@@ -34,6 +35,7 @@ private func commands(_ data: Data, event: String = "SessionStart") throws -> [S
         #expect(plist["StandardOutPath"] as? String == "/dev/null")
         #expect(plist["StandardErrorPath"] as? String == "/dev/null")
     }
+    #endif
 
     @Test func mergePreservesExisting() throws {
         let out = try HookConfig.merged(Data(existing.utf8), event: "SessionStart", matcher: nil, command: ours)
@@ -219,6 +221,41 @@ private final class Home {
         onPath[name] == nil ? nil : "/fake/bin/\(name)"
     }
 
+    #if os(Linux)
+    var lingerDirectory: URL { dir.appending(path: "linger") }
+    var unit: URL { home.appending(path: ".config/systemd/user/headroomd.service") }
+    var placementOverride: SystemdUnit.Placement?
+    var placement: SystemdUnit.Placement { placementOverride ?? .init(choice: .listed(unit), candidates: [unit]) }
+    var dataDirectory: URL { dir.appending(path: "data") }
+    var systemctlCalls: [[String]] = []
+    /// Exit status per systemctl subcommand; anything not listed succeeds.
+    var systemctlStatus: [String: Int32] = [:]
+
+    func install(agents: Bool) -> (Int32, [String], [String]) {
+        var out: [String] = []
+        var err: [String] = []
+        let code = Install.run(
+            agents: agents, home: home, sourceDir: source, dataDirectory: dataDirectory, placement: placement,
+            user: "tester", lingerDirectory: lingerDirectory,
+            now: Date(timeIntervalSince1970: 1_800_000_000),
+            systemctl: { args in
+                self.systemctlCalls.append(args)
+                return self.systemctlStatus[args[0]] ?? 0
+            },
+            runner: runner, find: find, out: { out.append($0) }, err: { err.append($0) })
+        return (code, out, err)
+    }
+
+    func uninstall() -> (Int32, [String]) {
+        var out: [String] = []
+        let code = Install.uninstall(
+            home: home, dataDirectory: dataDirectory, units: placement.candidates,
+            now: Date(timeIntervalSince1970: 1_800_000_001),
+            systemctl: { self.systemctlCalls.append($0); return 0 }, runner: runner, find: find,
+            out: { out.append($0) }, err: { _ in })
+        return (code, out)
+    }
+    #else
     func install(agents: Bool, bootstrapStatus: Int32 = 0) -> (Int32, [String], [String]) {
         var out: [String] = []
         var err: [String] = []
@@ -243,9 +280,11 @@ private final class Home {
             out: { out.append($0) }, err: { _ in })
         return (code, out)
     }
+    #endif
 }
 
 @Suite struct InstallRunTests {
+    #if os(macOS)
     @Test func installsBinariesPlistAndBootstraps() throws {
         let h = try Home()
         let (code, _, _) = h.install(agents: false)
@@ -262,6 +301,7 @@ private final class Home {
             ])
         #expect(!FileManager.default.fileExists(atPath: h.home.appending(path: ".claude/settings.json").path))
     }
+    #endif
 
     @Test func reinstallReplacesBinaries() throws {
         let h = try Home()
@@ -271,12 +311,14 @@ private final class Home {
         #expect(try String(contentsOf: h.home.appending(path: ".local/bin/headroomd"), encoding: .utf8) == "new")
     }
 
+    #if os(macOS)
     @Test func bootstrapFailureReturnsOne() throws {
         let h = try Home()
         let (code, _, err) = h.install(agents: false, bootstrapStatus: 5)
         #expect(code == 1)
         #expect(!err.isEmpty)
     }
+    #endif
 
     @Test func agentsMergesBacksUpAndSkipsMissingDirs() throws {
         let h = try Home()
@@ -362,6 +404,7 @@ private final class Home {
         #expect(err.contains { $0.contains("settings.json") })
     }
 
+    #if os(macOS)
     @Test func uninstallRemovesEverythingOursAndKeepsData() throws {
         let h = try Home()
         let settings = h.home.appending(path: ".claude/settings.json")
@@ -378,7 +421,9 @@ private final class Home {
         #expect(try commands(Data(contentsOf: settings)) == ["bash herdr-agent-state.sh session"])
         #expect(out.contains { $0.contains("data") && $0.contains("kept") })
     }
+    #endif
 
+    #if os(macOS)
     @Test func bootstrapRetriesAfterTransientFailure() throws {
         let h = try Home()
         h.bootstrapResults = [5, 0]
@@ -387,13 +432,16 @@ private final class Home {
         #expect(h.launchctlCalls.filter { $0.first == "bootstrap" }.count == 2)
         #expect(h.sleeps == [0.2])
     }
+    #endif
 
+    #if os(macOS)
     @Test func bootstrapGivesUpAfterFiveAttempts() throws {
         let h = try Home()
         let (code, _, _) = h.install(agents: false, bootstrapStatus: 5)
         #expect(code == 1)
         #expect(h.launchctlCalls.filter { $0.first == "bootstrap" }.count == 5)
     }
+    #endif
 
     @Test func unreadableFileIsLeftAlone() throws {
         let h = try Home()
@@ -440,6 +488,7 @@ private final class Home {
         #expect(mode?.intValue == 0o600)
     }
 
+    #if os(macOS)
     @Test func missingSourceBinaryInstallsNothing() throws {
         let h = try Home()
         try FileManager.default.removeItem(at: h.source.appending(path: "headroomd"))
@@ -449,6 +498,7 @@ private final class Home {
         #expect(!FileManager.default.fileExists(atPath: h.home.appending(path: ".local/bin/headroom").path))
         #expect(h.launchctlCalls.isEmpty)
     }
+    #endif
 
     @Test func uninstallOnEmptyHomeSucceeds() throws {
         let h = try Home()
@@ -563,3 +613,424 @@ private final class Home {
         #expect(h.runnerCalls.isEmpty)
     }
 }
+
+#if os(Linux)
+@Suite struct SystemdInstallTests {
+    private static let unitPath = ".config/systemd/user/headroomd.service"
+
+    @Test func unitRunsTheRecorderAndRestartsIt() {
+        let unit = SystemdUnit.contents(binary: "/home/u/.local/bin/headroomd", dataDirectory: "/home/u/data/headroom")
+        #expect(unit.contains("ExecStart=\"/home/u/.local/bin/headroomd\"\n"))
+        #expect(unit.contains("Environment=\"HEADROOM_ROOT=/home/u/data/headroom\"\n"))
+        #expect(unit.contains("Type=exec\n"), "a binary that can't start fails the restart")
+        #expect(unit.contains("Restart=always\n"))
+        #expect(unit.contains("RestartSec=10\n"))
+        #expect(unit.contains("WantedBy=default.target\n"))
+    }
+
+    @Test func unitPathIsQuotedAndEscaped() {
+        #expect(SystemdUnit.quoted("/home/a b/100%/x\"y") == #""/home/a b/100%%/x\"y""#)
+    }
+
+    @Test func installsBinariesUnitAndStartsIt() throws {
+        let h = try Home()
+        try FileManager.default.createDirectory(at: h.lingerDirectory, withIntermediateDirectories: true)
+        try Data().write(to: h.lingerDirectory.appending(path: "tester"))
+        let (code, out, err) = h.install(agents: false)
+        #expect(code == 0)
+        #expect(err.isEmpty)
+        let bin = h.home.appending(path: ".local/bin")
+        #expect(try String(contentsOf: bin.appending(path: "headroomd"), encoding: .utf8) == "bin-headroomd")
+        let unit = try String(contentsOf: h.home.appending(path: Self.unitPath), encoding: .utf8)
+        #expect(unit.contains("ExecStart=\"\(bin.appending(path: "headroomd").path)\""))
+        #expect(unit.contains("Environment=\"HEADROOM_ROOT=\(h.dataDirectory.path)\""), "the recorder writes where the CLI reads")
+        #expect(h.systemctlCalls == [["daemon-reload"], ["enable", "headroomd.service"], ["restart", "headroomd.service"]])
+        #expect(out.contains { $0.contains("started headroomd.service") })
+        #expect(!out.contains { $0.contains("linger") }, "linger is on, so there is nothing to say")
+    }
+
+    /// Real `systemctl --user` output from systemd 255: a plain manager; the same manager after
+    /// `~/.config/environment.d/50-xdg.conf` set `XDG_CONFIG_HOME=~/cfg` and a `daemon-reload`, so that
+    /// `show-environment` has it and `UnitPath` doesn't (S3); and a manager started with `XDG_CONFIG_HOME=~/mgr`, as
+    /// pam_env or a `user@.service` drop-in does (S4).
+    private enum Systemd255 {
+        static let unitPath = """
+            UnitPath=/home/ubuntu/.config/systemd/user.control /run/user/1000/systemd/user.control /run/user/1000/systemd/transient /run/user/1000/systemd/generator.early /home/ubuntu/.config/systemd/user /etc/xdg/systemd/user /etc/systemd/user /run/user/1000/systemd/user /run/systemd/user /run/user/1000/systemd/generator /home/ubuntu/.local/share/systemd/user /usr/local/share/systemd/user /usr/share/systemd/user /usr/local/lib/systemd/user /usr/lib/systemd/user /run/user/1000/systemd/generator.late
+
+            """
+        static let environment = """
+            HOME=/home/ubuntu
+            LANG=C.UTF-8
+            LOGNAME=ubuntu
+            PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/games:/usr/local/games:/snap/bin
+            SHELL=/bin/bash
+            USER=ubuntu
+            XDG_RUNTIME_DIR=/run/user/1000
+
+            """
+        static let environmentD = environment + "XDG_CONFIG_HOME=/home/ubuntu/cfg\n"
+        static let managerUnitPath = """
+            UnitPath=/home/ubuntu/mgr/systemd/user.control /run/user/1000/systemd/user.control /run/user/1000/systemd/transient /run/user/1000/systemd/generator.early /home/ubuntu/mgr/systemd/user /etc/xdg/systemd/user /etc/systemd/user /run/user/1000/systemd/user /run/systemd/user /run/user/1000/systemd/generator /home/ubuntu/.local/share/systemd/user /usr/local/share/systemd/user /usr/share/systemd/user /usr/local/lib/systemd/user /usr/lib/systemd/user /run/user/1000/systemd/generator.late
+
+            """
+        static let managerEnvironment = """
+            HOME=/home/ubuntu
+            LANG=C.UTF-8
+            LOGNAME=ubuntu
+            PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/games:/usr/local/games:/snap/bin
+            SHELL=/bin/bash
+            USER=ubuntu
+            XDG_CONFIG_HOME=/home/ubuntu/mgr
+            XDG_RUNTIME_DIR=/run/user/1000
+
+            """
+        /// A manager started with `XDG_CONFIG_HOME="/home/ubuntu/my cfg"` (E1).
+        static let spacedConfigUnitPath = #"UnitPath="/home/ubuntu/my cfg/systemd/user.control" /run/user/1000/systemd/user.control /run/user/1000/systemd/transient /run/user/1000/systemd/generator.early "/home/ubuntu/my cfg/systemd/user" /etc/xdg/systemd/user /etc/systemd/user /run/user/1000/systemd/user /run/systemd/user /run/user/1000/systemd/generator /home/ubuntu/.local/share/systemd/user /usr/local/share/systemd/user /usr/share/systemd/user /usr/local/lib/systemd/user /usr/lib/systemd/user /run/user/1000/systemd/generator.late"# + "\n"
+        /// Plain managers for users whose passwd home is `/home/sp ace` (E8), `/home/o'neil` and `/home/q"d$`b\s`.
+        static let spacedHomeUnitPath = #"UnitPath="/home/sp ace/.config/systemd/user.control" /run/user/1000/systemd/user.control /run/user/1000/systemd/transient /run/user/1000/systemd/generator.early "/home/sp ace/.config/systemd/user" /etc/xdg/systemd/user /etc/systemd/user /run/user/1000/systemd/user /run/systemd/user /run/user/1000/systemd/generator "/home/sp ace/.local/share/systemd/user" /usr/local/share/systemd/user /usr/share/systemd/user /usr/local/lib/systemd/user /usr/lib/systemd/user /run/user/1000/systemd/generator.late"# + "\n"
+        static let apostropheHomeUnitPath = #"UnitPath="/home/o'neil/.config/systemd/user.control" /run/user/1000/systemd/user.control /run/user/1000/systemd/transient /run/user/1000/systemd/generator.early "/home/o'neil/.config/systemd/user" /etc/xdg/systemd/user /etc/systemd/user /run/user/1000/systemd/user /run/systemd/user /run/user/1000/systemd/generator "/home/o'neil/.local/share/systemd/user" /usr/local/share/systemd/user /usr/share/systemd/user /usr/local/lib/systemd/user /usr/lib/systemd/user /run/user/1000/systemd/generator.late"# + "\n"
+        static let escapedHomeUnitPath = #"UnitPath="/home/q\"d\$\`b\\s/.config/systemd/user.control" /run/user/1000/systemd/user.control /run/user/1000/systemd/transient /run/user/1000/systemd/generator.early "/home/q\"d\$\`b\\s/.config/systemd/user" /etc/xdg/systemd/user /etc/systemd/user /run/user/1000/systemd/user /run/systemd/user /run/user/1000/systemd/generator "/home/q\"d\$\`b\\s/.local/share/systemd/user" /usr/local/share/systemd/user /usr/share/systemd/user /usr/local/lib/systemd/user /usr/lib/systemd/user /run/user/1000/systemd/generator.late"# + "\n"
+    }
+
+    private static func described(_ choice: SystemdUnit.Choice) -> String {
+        switch choice {
+        case let .listed(unit): "listed \(unit.path)"
+        case let .unconfirmed(unit): "unconfirmed \(unit.path)"
+        case let .unlisted(unitPath): "unlisted \(unitPath)"
+        }
+    }
+
+    /// The user manager, not the installing shell or `show-environment`, decides where units are read from: its
+    /// `UnitPath` is asked.
+    @Test func unitGoesWhereTheUserManagerLooks() {
+        typealias Answer = (status: Int32, stdout: String)
+        var queries: [[String]] = []
+        func place(shell: [String: String] = [:], unitPath: Answer, environment: Answer)
+            -> (choice: String, stale: [String], candidates: [String])
+        {
+            queries = []
+            let placed = SystemdUnit.placement(
+                home: URL(filePath: "/home/ubuntu", directoryHint: .isDirectory), shellEnvironment: shell
+            ) { args in
+                queries.append(args)
+                switch args {
+                case ["show", "-p", "UnitPath"]: return unitPath
+                case ["show-environment"]: return environment
+                default: return (1, "")
+                }
+            }
+            return (Self.described(placed.choice), placed.stale.map(\.path), placed.candidates.map(\.path))
+        }
+        let dotConfig = "/home/ubuntu/.config/systemd/user/headroomd.service"
+        let cfg = "/home/ubuntu/cfg/systemd/user/headroomd.service"
+        let mgr = "/home/ubuntu/mgr/systemd/user/headroomd.service"
+        // "Failed to connect to bus: No medium found" goes to stderr.
+        let down: Answer = (1, "")
+
+        let plain = place(unitPath: (0, Systemd255.unitPath), environment: (0, Systemd255.environment))
+        #expect(plain.choice == "listed \(dotConfig)")
+        #expect(plain.stale.isEmpty)
+        #expect(queries == [["show-environment"], ["show", "-p", "UnitPath"]])
+
+        let shellOnly = place(
+            shell: ["XDG_CONFIG_HOME": "/home/ubuntu/cfg"], unitPath: (0, Systemd255.unitPath),
+            environment: (0, Systemd255.environment))
+        #expect(shellOnly.choice == "listed \(dotConfig)", "an XDG_CONFIG_HOME exported in .zshrc never reaches the manager")
+        #expect(shellOnly.stale == [cfg], "a unit an earlier install wrote there is cleaned up")
+
+        let environmentD = place(unitPath: (0, Systemd255.unitPath), environment: (0, Systemd255.environmentD))
+        #expect(environmentD.choice == "listed \(dotConfig)", "show-environment has ~/cfg, UnitPath doesn't (S3)")
+        #expect(environmentD.stale == [cfg])
+
+        let manager = place(unitPath: (0, Systemd255.managerUnitPath), environment: (0, Systemd255.managerEnvironment))
+        #expect(manager.choice == "listed \(mgr)", "the manager's own XDG_CONFIG_HOME (S4)")
+        #expect(manager.stale == [dotConfig])
+        let pamEnv = place(
+            shell: ["XDG_CONFIG_HOME": "/home/ubuntu/mgr"], unitPath: (0, Systemd255.managerUnitPath),
+            environment: (0, Systemd255.managerEnvironment))
+        #expect(pamEnv.choice == "listed \(mgr)")
+        #expect(pamEnv.stale == [dotConfig])
+        #expect(pamEnv.candidates == [dotConfig, mgr])
+        let importedEnvironmentD = place(
+            shell: ["XDG_CONFIG_HOME": "/home/ubuntu/cfg"], unitPath: (0, Systemd255.managerUnitPath),
+            environment: (0, Systemd255.environmentD))
+        #expect(
+            importedEnvironmentD.choice == "listed \(mgr)",
+            "~/mgr/environment.d names ~/cfg for show-environment and the session, not for the manager's search path (E4)")
+        #expect(importedEnvironmentD.candidates == [dotConfig, cfg, mgr], "so uninstall finds the unit too")
+        #expect(importedEnvironmentD.stale == [dotConfig, cfg])
+        #expect(
+            place(unitPath: (0, "UnitPath=/opt/units/systemd/user.control /opt/units/systemd/user\n"), environment: down)
+                .candidates == [dotConfig, "/opt/units/systemd/user/headroomd.service"])
+        #expect(
+            place(unitPath: (0, "UnitPath=/opt/units /opt/units/systemd/user.control\n"), environment: down).candidates
+                == [dotConfig], "only a leading user.control names the manager's config home")
+
+        let unanswered = place(shell: ["XDG_CONFIG_HOME": "/home/ubuntu/mgr"], unitPath: down, environment: down)
+        #expect(unanswered.choice == "unconfirmed \(dotConfig)", "no manager answered: systemd's default")
+        #expect(unanswered.stale.isEmpty, "the shell's XDG_CONFIG_HOME may be the manager's, holding the live unit (S5)")
+        #expect(unanswered.candidates == [dotConfig, mgr], "uninstall still removes every copy")
+        #expect(
+            place(unitPath: (1, Systemd255.unitPath), environment: (0, Systemd255.environment)).choice
+                == "unconfirmed \(dotConfig)", "a failed query's output isn't trusted")
+        #expect(
+            place(unitPath: (0, "UnitPath=\n"), environment: (0, Systemd255.environment)).choice == "unconfirmed \(dotConfig)")
+        #expect(
+            place(unitPath: (0, String(Systemd255.unitPath.dropFirst("UnitPath=".count))), environment: (0, Systemd255.environment))
+                .choice == "unconfirmed \(dotConfig)", "only the UnitPath= line is the search path")
+        #expect(
+            place(
+                unitPath: (0, "UnitPath=/home/ubuntu/mgr/systemd/user /usr/lib/systemd/user\n"),
+                environment: (1, Systemd255.managerEnvironment)
+            ).choice == "unlisted /home/ubuntu/mgr/systemd/user /usr/lib/systemd/user", "nor is a failed show-environment's")
+        #expect(
+            place(unitPath: (0, Systemd255.managerUnitPath), environment: (1, Systemd255.managerEnvironment)).choice
+                == "listed \(mgr)", "UnitPath names the manager's config home itself")
+
+        #expect(
+            place(unitPath: (0, "UnitPath=/opt/units\n"), environment: (0, Systemd255.managerEnvironment)).choice
+                == "unlisted /opt/units", "SYSTEMD_UNIT_PATH replaced the search path: nowhere to put the unit")
+        #expect(
+            place(unitPath: (0, "UnitPath=/home/ubuntu/.config/systemd/user.control /usr/lib/systemd/user\n"), environment: down)
+                .choice.hasPrefix("unlisted"), "user.control is another directory")
+
+        func candidates(_ environment: String, shell: [String: String] = [:]) -> [String] {
+            place(shell: shell, unitPath: (0, Systemd255.unitPath), environment: (0, environment)).candidates
+        }
+        #expect(candidates("XDG_CONFIG_HOME=rel/cfg\n") == [dotConfig], "a relative XDG_CONFIG_HOME is ignored")
+        #expect(candidates("", shell: ["XDG_CONFIG_HOME": "rel/cfg"]) == [dotConfig])
+        #expect(candidates("XDG_CONFIG_HOME=\n") == [dotConfig])
+        #expect(candidates("XDG_CONFIG_HOMEX=/srv/cfg\n") == [dotConfig])
+        #expect(candidates("XDG_CONFIG_HOME=$'/srv/a\\nb'\n") == [dotConfig], "an unreadable value is ignored")
+        #expect(candidates("XDG_CONFIG_HOME=$'/srv/my cfg/o\\'neil'\n") == [dotConfig, "/srv/my cfg/o'neil/systemd/user/headroomd.service"])
+        #expect(
+            candidates("XDG_CONFIG_HOME=/home/ubuntu/.config\n", shell: ["XDG_CONFIG_HOME": "/home/ubuntu/.config/"])
+                == [dotConfig], "one place is one candidate")
+    }
+
+    /// systemd 255 quotes a `UnitPath` entry with a space or a shell-special character in it, and backslash-escapes
+    /// `"`, `\`, `` ` `` and `$` inside. A home or `XDG_CONFIG_HOME` holding one still gets the unit (E1, E8).
+    @Test func quotedUnitPathEntriesAreMatched() {
+        func place(home: String, unitPath: String, environment: String) -> String {
+            let placed = SystemdUnit.placement(
+                home: URL(filePath: home, directoryHint: .isDirectory), shellEnvironment: [:]
+            ) { args in args == ["show-environment"] ? (0, environment) : (0, unitPath) }
+            return Self.described(placed.choice)
+        }
+        #expect(
+            place(
+                home: "/home/ubuntu", unitPath: Systemd255.spacedConfigUnitPath,
+                environment: "HOME=/home/ubuntu\nXDG_CONFIG_HOME=$'/home/ubuntu/my cfg'\n")
+                == "listed /home/ubuntu/my cfg/systemd/user/headroomd.service")
+        #expect(
+            place(home: "/home/sp ace", unitPath: Systemd255.spacedHomeUnitPath, environment: "HOME=$'/home/sp ace'\n")
+                == "listed /home/sp ace/.config/systemd/user/headroomd.service")
+        #expect(
+            place(home: "/home/o'neil", unitPath: Systemd255.apostropheHomeUnitPath, environment: #"HOME=$'/home/o\'neil'"#)
+                == "listed /home/o'neil/.config/systemd/user/headroomd.service")
+        #expect(
+            place(home: #"/home/q"d$`b\s"#, unitPath: Systemd255.escapedHomeUnitPath, environment: "")
+                == #"listed /home/q"d$`b\s/.config/systemd/user/headroomd.service"#)
+
+        #expect(
+            place(
+                home: "/home/ubuntu", unitPath: "UnitPath=/home/ubuntu/my cfg/systemd/user /usr/lib/systemd/user\n",
+                environment: "XDG_CONFIG_HOME=/home/ubuntu/my cfg\n")
+                == "listed /home/ubuntu/my cfg/systemd/user/headroomd.service", "a version that prints entries raw")
+        #expect(
+            place(
+                home: "/home/ubuntu", unitPath: #"UnitPath="/srv/a /home/ubuntu/.config/systemd/user b" /usr/lib/systemd/user"#,
+                environment: "HOME=/home/ubuntu\n"
+            ).hasPrefix("unlisted"), "a directory named inside a quoted entry is not an entry")
+        #expect(SystemdUnit.unitPathEntries(#""/a\001b/systemd/user" "/c d" /e"#) == ["/c d", "/e"])
+        #expect(SystemdUnit.unitPathEntries(#"/a "/b c"#) == ["/a"], "an unterminated entry is dropped")
+    }
+
+    /// `/home` linked to `/var/home` (Fedora Silverblue): the manager lists the resolved path, the shell's home is the
+    /// linked one.
+    @Test func unitPathIsMatchedThroughSymlinks() throws {
+        let h = try Home()
+        let real = h.dir.appending(path: "var-home")
+        let linked = h.dir.appending(path: "home-link")
+        try FileManager.default.createDirectory(at: real, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: linked, withDestinationURL: real)
+        let placed = SystemdUnit.placement(home: linked, shellEnvironment: [:]) { args in
+            args == ["show-environment"]
+                ? (0, "HOME=\(real.path)\n")
+                : (0, "UnitPath=\(real.path)/.config/systemd/user.control \(real.path)/.config/systemd/user /usr/lib/systemd/user\n")
+        }
+        #expect(Self.described(placed.choice) == "listed \(linked.path)/.config/systemd/user/headroomd.service")
+    }
+
+    @Test func staleCopiesGoOnInstallAndEveryCopyOnUninstall() throws {
+        let h = try Home()
+        let fm = FileManager.default
+        let unit = h.dir.appending(path: "manager-config/systemd/user/headroomd.service")
+        let stale = h.home.appending(path: Self.unitPath)
+        h.placementOverride = .init(choice: .listed(unit), candidates: [stale, unit])
+        let staleWants = stale.deletingLastPathComponent().appending(path: "default.target.wants/headroomd.service")
+        func placeStale() throws {
+            try fm.createDirectory(at: staleWants.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data("old unit".utf8).write(to: stale)
+            try fm.createSymbolicLink(at: staleWants, withDestinationURL: stale)
+        }
+        try placeStale()
+        let (code, _, err) = h.install(agents: false)
+        #expect(code == 0)
+        #expect(err.isEmpty)
+        #expect(try String(contentsOf: unit, encoding: .utf8).contains("ExecStart="))
+        #expect(!fm.fileExists(atPath: stale.path), "an old unit elsewhere would shadow or outlive this one")
+        #expect((try? fm.destinationOfSymbolicLink(atPath: staleWants.path)) == nil, "its enable link is gone too")
+
+        try placeStale()
+        _ = h.uninstall()
+        #expect(!fm.fileExists(atPath: unit.path))
+        #expect(!fm.fileExists(atPath: stale.path))
+        #expect((try? fm.destinationOfSymbolicLink(atPath: staleWants.path)) == nil)
+    }
+
+    /// `~/.config` linked to the manager's config home (S6): the "stale" copy under the other name is the unit just
+    /// written, and it stays, with its enable link.
+    @Test func aStaleCopyThatIsTheUnitItselfStays() throws {
+        let h = try Home()
+        let fm = FileManager.default
+        let mgr = h.dir.appending(path: "mgr")
+        let mgrUnit = mgr.appending(path: "systemd/user/headroomd.service")
+        let wants = mgr.appending(path: "systemd/user/default.target.wants/headroomd.service")
+        try fm.createDirectory(at: wants.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try fm.createSymbolicLink(at: h.home.appending(path: ".config"), withDestinationURL: mgr)
+        try Data("old unit".utf8).write(to: mgrUnit)
+        try fm.createSymbolicLink(at: wants, withDestinationURL: mgrUnit)
+        h.placementOverride = SystemdUnit.placement(home: h.home, shellEnvironment: [:]) { args in
+            args == ["show-environment"]
+                ? (0, "HOME=\(h.home.path)\nXDG_CONFIG_HOME=\(mgr.path)\n")
+                : (0, "UnitPath=\(mgr.path)/systemd/user.control \(mgr.path)/systemd/user /usr/lib/systemd/user\n")
+        }
+        #expect(h.placement.stale.map(\.path) == [mgrUnit.path], "the same file, under the manager's name for it")
+        let (code, _, err) = h.install(agents: false)
+        #expect(code == 0)
+        #expect(err.isEmpty)
+        #expect(try String(contentsOf: mgrUnit, encoding: .utf8).contains("ExecStart="), "the new unit is still there")
+        #expect((try? fm.destinationOfSymbolicLink(atPath: wants.path)) != nil, "and so is its enable link")
+    }
+
+    /// `su -`, `sudo -iu` or ssh without `XDG_RUNTIME_DIR`: no manager answers, and the shell's `XDG_CONFIG_HOME`
+    /// is the manager's own (pam_env), where the working unit is (S5).
+    @Test func unansweredManagerRemovesNoOtherCopy() throws {
+        let h = try Home()
+        let fm = FileManager.default
+        let live = h.home.appending(path: "mgr/systemd/user/headroomd.service")
+        let wants = live.deletingLastPathComponent().appending(path: "default.target.wants/headroomd.service")
+        try fm.createDirectory(at: wants.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("live unit".utf8).write(to: live)
+        try fm.createSymbolicLink(at: wants, withDestinationURL: live)
+        h.placementOverride = SystemdUnit.placement(
+            home: h.home, shellEnvironment: ["XDG_CONFIG_HOME": h.home.appending(path: "mgr").path]
+        ) { _ in (1, "") }
+        h.systemctlStatus = ["daemon-reload": 1]
+        let (code, _, err) = h.install(agents: false)
+        #expect(code == 1)
+        #expect(try String(contentsOf: live, encoding: .utf8) == "live unit")
+        #expect((try? fm.destinationOfSymbolicLink(atPath: wants.path)) != nil)
+        #expect(fm.fileExists(atPath: h.unit.path), "the unit is written to systemd's default")
+        #expect(err.contains { $0.contains("no systemd user manager") && $0.contains("couldn't be confirmed") })
+        #expect(err.contains { $0.contains("loginctl enable-linger tester") })
+        #expect(err.contains { $0.contains("\(h.home.path)/.local/bin/headroom install") })
+        #expect(!err.contains { $0.contains("enable --now") }, "enabling a unit the manager may not read would fail")
+        #expect(h.systemctlCalls == [["daemon-reload"]])
+    }
+
+    /// The manager reloads, but its `UnitPath` couldn't be read: the install goes on, and says where it put the unit
+    /// without checking.
+    @Test func unreadSearchPathIsReported() throws {
+        let h = try Home()
+        h.placementOverride = SystemdUnit.placement(home: h.home, shellEnvironment: [:]) { _ in (1, "") }
+        let (code, _, err) = h.install(agents: false)
+        #expect(code == 0)
+        #expect(err.contains { $0.contains("couldn't be read") && $0.contains("\(h.unit.path), unchecked") })
+        #expect(h.systemctlCalls == [["daemon-reload"], ["enable", "headroomd.service"], ["restart", "headroomd.service"]])
+    }
+
+    @Test func managerReadingNoCandidateInstallsNothing() throws {
+        let h = try Home()
+        let fm = FileManager.default
+        h.placementOverride = SystemdUnit.placement(home: h.home, shellEnvironment: [:]) { args in
+            args == ["show-environment"] ? (0, "HOME=\(h.home.path)\n") : (0, "UnitPath=/opt/units\n")
+        }
+        let (code, _, err) = h.install(agents: false)
+        #expect(code == 1)
+        #expect(err.contains { $0.contains("/opt/units") && $0.contains("\(h.home.path)/.config/systemd/user") })
+        #expect(!fm.fileExists(atPath: h.home.appending(path: ".local/bin/headroom").path))
+        #expect(!fm.fileExists(atPath: h.unit.path))
+        #expect(h.systemctlCalls.isEmpty)
+    }
+
+    @Test func lingerOffIsReported() throws {
+        let h = try Home()
+        let (code, out, _) = h.install(agents: false)
+        #expect(code == 0)
+        #expect(out.contains { $0.contains("linger is off") && $0.contains("loginctl enable-linger tester") })
+    }
+
+    /// The manager answered the `UnitPath` query, so a failed reload is a failed reload (a D-Bus denial or a
+    /// timeout), not a missing manager.
+    @Test func failedReloadAfterTheManagerAnsweredSaysSo() throws {
+        let h = try Home()
+        h.systemctlStatus = ["daemon-reload": 1]
+        let (code, _, err) = h.install(agents: false)
+        #expect(code == 1)
+        #expect(err.contains { $0.contains("daemon-reload failed with status 1") && $0.contains(h.unit.path) })
+        #expect(!err.contains { $0.contains("no systemd user manager") || $0.contains("enable-linger") })
+        #expect(err.contains { $0.contains("enable --now headroomd.service") }, "the manager confirmed where the unit is")
+        #expect(h.systemctlCalls == [["daemon-reload"]], "nothing to enable before a reload")
+        #expect(FileManager.default.fileExists(atPath: h.home.appending(path: Self.unitPath).path))
+        #expect(FileManager.default.fileExists(atPath: h.home.appending(path: ".local/bin/headroomd").path))
+    }
+
+    @Test func failedRestartReturnsOne() throws {
+        let h = try Home()
+        h.systemctlStatus = ["restart": 5]
+        let (code, _, err) = h.install(agents: false)
+        #expect(code == 1)
+        #expect(err.contains { $0.contains("restart headroomd.service") && $0.contains("5") })
+    }
+
+    @Test func missingSourceBinaryInstallsNothing() throws {
+        let h = try Home()
+        try FileManager.default.removeItem(at: h.source.appending(path: "headroomd"))
+        let (code, _, err) = h.install(agents: false)
+        #expect(code == 1)
+        #expect(!err.isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: h.home.appending(path: ".local/bin/headroom").path))
+        #expect(!FileManager.default.fileExists(atPath: h.home.appending(path: Self.unitPath).path))
+        #expect(h.systemctlCalls.isEmpty)
+    }
+
+    @Test func agentHooksUseLocalBin() throws {
+        let h = try Home()
+        let (code, _, _) = h.install(agents: true)
+        #expect(code == 0)
+        let exe = h.home.appending(path: ".local/bin/headroom").path
+        let settings = try Data(contentsOf: h.home.appending(path: ".claude/settings.json"))
+        #expect(try commands(settings) == ["\(exe) agent-hook claude"])
+        #expect(try commands(settings, event: "PreToolUse") == ["\(exe) agent-hook pretool claude"])
+    }
+
+    @Test func uninstallStopsAndRemovesEverythingOursAndKeepsData() throws {
+        let h = try Home()
+        let settings = h.home.appending(path: ".claude/settings.json")
+        try Data(existing.utf8).write(to: settings)
+        _ = h.install(agents: true)
+        h.systemctlCalls = []
+        let (code, out) = h.uninstall()
+        #expect(code == 0)
+        #expect(h.systemctlCalls == [["disable", "--now", "headroomd.service"], ["daemon-reload"]])
+        let fm = FileManager.default
+        #expect(!fm.fileExists(atPath: h.home.appending(path: ".local/bin/headroom").path))
+        #expect(!fm.fileExists(atPath: h.home.appending(path: ".local/bin/headroomd").path))
+        #expect(!fm.fileExists(atPath: h.home.appending(path: Self.unitPath).path))
+        #expect(try commands(Data(contentsOf: settings)) == ["bash herdr-agent-state.sh session"])
+        #expect(out.contains { $0.contains("data") && $0.contains("kept") })
+    }
+}
+#endif

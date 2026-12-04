@@ -1,7 +1,15 @@
+#if canImport(CryptoKit)
 import CryptoKit
+#endif
+#if canImport(Darwin)
 import Darwin
+#else
+import Glibc
+#endif
 import Foundation
+#if canImport(IOKit)
 import IOKit
+#endif
 
 public struct MachineInfo: Sendable, Equatable, Codable {
     public let model: String
@@ -30,6 +38,7 @@ public struct MachineInfo: Sendable, Equatable, Codable {
         self.diskBytes = diskBytes
     }
 
+    #if os(macOS)
     public static func current() -> MachineInfo {
         let model = sysctlString("hw.model") ?? "unknown"
         let serial = platformSerial() ?? ""
@@ -40,6 +49,7 @@ public struct MachineInfo: Sendable, Equatable, Codable {
             serialHash: sha256Hex(serial), perfCores: perf, effCores: eff,
             ramBytes: ProcessInfo.processInfo.physicalMemory, diskBytes: dataVolumeCapacity())
     }
+    #endif
 
     public func register(in db: Database, now: Date) throws {
         let ts = Int64(now.timeIntervalSince1970)
@@ -68,6 +78,7 @@ public struct MachineInfo: Sendable, Equatable, Codable {
         SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 
+    #if os(macOS)
     private static func sysctlString(_ name: String) -> String? {
         var size = 0
         guard sysctlbyname(name, nil, &size, nil, 0) == 0, size > 0 else { return nil }
@@ -97,4 +108,40 @@ public struct MachineInfo: Sendable, Equatable, Codable {
         guard statfs("/System/Volumes/Data", &stats) == 0 else { return 0 }
         return UInt64(stats.f_blocks) * UInt64(stats.f_bsize)
     }
+    #endif
 }
+
+#if os(Linux)
+extension MachineInfo {
+    /// The model is the DMI product name (a cloud VM reports its instance type there) and the serial is
+    /// /etc/machine-id, which a cloned VM image regenerates. Linux has no performance/efficiency split.
+    public static func current() -> MachineInfo {
+        let product = LinuxProc.readString("/sys/devices/virtual/dmi/id/product_name")?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let architecture = machineArchitecture()
+        let serial = (LinuxProc.readString("/etc/machine-id") ?? LinuxProc.readString("/var/lib/dbus/machine-id"))?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return MachineInfo(
+            model: product.isEmpty ? "Linux \(architecture)" : product,
+            chip: LinuxProc.readString("/proc/cpuinfo").flatMap(cpuModelName) ?? architecture,
+            serialHash: sha256Hex(serial), perfCores: ProcessInfo.processInfo.processorCount, effCores: 0,
+            ramBytes: ProcessInfo.processInfo.physicalMemory, diskBytes: DiskSampler.readSpace()?.capacity ?? 0)
+    }
+
+    /// x86 names the CPU in `model name`; arm64 kernels leave it out.
+    static func cpuModelName(_ cpuinfo: String) -> String? {
+        for line in cpuinfo.split(separator: "\n") where line.hasPrefix("model name") {
+            guard let colon = line.firstIndex(of: ":") else { continue }
+            let name = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+            if !name.isEmpty { return name }
+        }
+        return nil
+    }
+
+    private static func machineArchitecture() -> String {
+        var name = utsname()
+        guard uname(&name) == 0 else { return "unknown" }
+        return withUnsafeBytes(of: &name.machine) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
+    }
+}
+#endif

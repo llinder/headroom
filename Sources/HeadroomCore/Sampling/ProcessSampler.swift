@@ -1,4 +1,8 @@
+#if canImport(Darwin)
 import Darwin
+#else
+import Glibc
+#endif
 import Foundation
 
 public struct ProcessKey: Hashable, Sendable {
@@ -18,6 +22,11 @@ public struct ProcessIdentity: Sendable, Equatable {
     public var uid: UInt32
     public var name: String
     public var path: String
+    #if os(Linux)
+    /// Runs inside a container's cgroup (Docker, Kind, Podman, LXC). macOS runs containers inside a VM, whose one
+    /// process the name rules catch, so it has no counterpart there.
+    public var containerized = false
+    #endif
 
     public init(key: ProcessKey, ppid: Int32, uid: UInt32, name: String, path: String) {
         self.key = key
@@ -55,17 +64,37 @@ public struct ProcessSampler {
         var cpu: Double
         var diskRead: UInt64
         var diskWrite: UInt64
+        #if os(Linux)
+        /// False when `io` couldn't be read, so the disk totals are no baseline: the next readable `io` holds the
+        /// process's whole lifetime of I/O, not one interval's.
+        var hasIO = true
+        #endif
     }
 
+    #if os(macOS)
     private let timebase: mach_timebase_info_data_t
     private var pids = [Int32](repeating: 0, count: 1024)
     // PROC_PIDPATHINFO_MAXSIZE (4 * MAXPATHLEN) isn't imported into Swift.
     private var pathBuffer = [UInt8](repeating: 0, count: 4096)
     private var nameBuffer = [UInt8](repeating: 0, count: 256)
+    #elseif os(Linux)
+    private let procRoot: String
+    private let ticksPerSecond: UInt64
+    private let ioOwner: UInt32?
+    private let bootAnchor: URL?
+    /// Kernel threads seen on the last sweep. A host has a few hundred, almost all permanent, and reading each
+    /// one's `stat` only to skip it was about a fifth of a pass. A pid leaves the set when it is missing from a
+    /// sweep. If a kernel thread exits and its pid is reused before the next sweep, the new process is skipped as a
+    /// kernel thread for its whole life and its CPU goes to the system remainder. That needs the pid space to wrap
+    /// within a sweep interval: unlikely at the 4194304 that systemd 243 and later set as `pid_max`, possible under
+    /// a fork-heavy build at the kernel's own default, 32768 on a host with 32 CPUs or fewer.
+    private var kernelThreads: Set<Int32> = []
+    #endif
     private var previous: [ProcessKey: Totals] = [:]
     private var identities: [ProcessKey: ProcessIdentity] = [:]
     private var previousSweep: UInt64?
 
+    #if os(macOS)
     public init() {
         var info = mach_timebase_info_data_t()
         mach_timebase_info(&info)
@@ -78,6 +107,7 @@ public struct ProcessSampler {
         let ticks = Double(userNs) + Double(systemNs)
         return ticks * Double(timebase.numer) / Double(timebase.denom) / 1e9
     }
+    #endif
 
     /// A key with no baseline that started at or after the previous sweep was born this interval, so its whole
     /// lifetime total belongs to it. Any other unseen key (the first sweep, or one after a discard) already
@@ -104,6 +134,7 @@ public struct ProcessSampler {
         return UInt64(now.tv_sec) &* 1_000_000 &+ UInt64(now.tv_usec)
     }
 
+    #if os(macOS)
     public mutating func sweep() -> [ProcessUsage] {
         // Taken before the pid list, so a process born while this sweep runs but missed by it still counts as
         // born after this sweep on the next one.
@@ -226,8 +257,182 @@ public struct ProcessSampler {
         if status == 0 { return .ok(info) }
         return errno == EPERM ? .denied : .gone
     }
+    #endif
 
     func isTracked(_ key: ProcessKey) -> Bool {
         identities[key] != nil
     }
 }
+
+#if os(Linux)
+extension ProcessSampler {
+    public init() {
+        self.init(
+            procRoot: "/proc", ticksPerSecond: UInt64(max(sysconf(Int32(_SC_CLK_TCK)), 1)),
+            ioOwner: geteuid() == 0 ? nil : getuid(), bootAnchor: BootAnchor.defaultURL())
+    }
+
+    /// `procRoot` points tests at a recorded /proc tree. `ioOwner` is the one uid whose processes' io files are
+    /// readable, so the others' aren't tried; nil (root, or a recorded tree) tries every process. `bootAnchor` is
+    /// where the boot time the keys are built on is kept (see `BootAnchor`).
+    init(procRoot: String, ticksPerSecond: UInt64, ioOwner: UInt32? = nil, bootAnchor: URL? = nil) {
+        self.procRoot = procRoot
+        self.ticksPerSecond = ticksPerSecond
+        self.ioOwner = ioOwner
+        self.bootAnchor = bootAnchor
+    }
+
+    /// Start time in microseconds since the epoch, the same clock as macOS's `pbi_start_tvsec`. The kernel keeps
+    /// it as clock ticks since boot; adding /proc/stat's btime gives every reader the same key for a process.
+    static func startMicros(bootTime: UInt64, starttime: UInt64, ticksPerSecond: UInt64) -> UInt64 {
+        bootTime &* 1_000_000 &+ starttime &* 1_000_000 / ticksPerSecond
+    }
+
+    /// CPU and memory are readable for every process; disk I/O only for the caller's own, so other users'
+    /// processes report no disk writes but stay attributed. Kernel threads are left to the `.system` remainder.
+    public mutating func sweep() -> [ProcessUsage] {
+        // Taken before the pid list, so a process born while this sweep runs but missed by it still counts as
+        // born after this sweep on the next one. It is in the keys' frame (btime plus ticks since boot), not the
+        // wall clock: btime is whole seconds, and a wall-clock sweep time would make a process born up to a second
+        // after the sweep look older than it.
+        let sweepTicks = Self.bootClockTicks(ticksPerSecond: ticksPerSecond)
+        // Read every sweep, so the keys agree with the hooks' reads; the anchor holds it still across clock steps.
+        guard let bootTime = BootAnchor.bootTime(procRoot: procRoot, anchor: bootAnchor) else { return [] }
+        let sweepTime = Self.startMicros(bootTime: bootTime, starttime: sweepTicks, ticksPerSecond: ticksPerSecond)
+        let pids = Self.listPids(procRoot: procRoot)
+        var usages: [ProcessUsage] = []
+        usages.reserveCapacity(pids.count)
+        var nextPrevious: [ProcessKey: Totals] = [:]
+        nextPrevious.reserveCapacity(pids.count)
+        var nextIdentities: [ProcessKey: ProcessIdentity] = [:]
+        nextIdentities.reserveCapacity(pids.count)
+        var nextKernelThreads: Set<Int32> = []
+        nextKernelThreads.reserveCapacity(kernelThreads.count)
+
+        for pid in pids {
+            if kernelThreads.contains(pid) {
+                nextKernelThreads.insert(pid)
+                continue
+            }
+            let dir = "\(procRoot)/\(pid)"
+            // A missing stat or status means the process exited mid-sweep.
+            guard let stat = LinuxProc.readString(dir + "/stat", singleOpen: true).flatMap({ LinuxProc.pidStat($0) })
+            else { continue }
+            if stat.isKernelThread {
+                nextKernelThreads.insert(pid)
+                continue
+            }
+            guard let status = LinuxProc.readString(dir + "/status", singleOpen: true).flatMap({ LinuxProc.pidStatus($0) })
+            else { continue }
+            let key = ProcessKey(
+                pid: pid, start: Self.startMicros(bootTime: bootTime, starttime: stat.starttime, ticksPerSecond: ticksPerSecond))
+            let identity = identities[key] ?? Self.makeIdentity(dir: dir, key: key, stat: stat, uid: status.uid)
+            nextIdentities[key] = identity
+
+            let total = Double(stat.utime &+ stat.stime) / Double(ticksPerSecond)
+            let io = ioOwner == nil || ioOwner == status.uid
+                ? LinuxProc.readString(dir + "/io", singleOpen: true).flatMap { LinuxProc.pidIO($0) } : nil
+            let prior = previous[key]
+            usages.append(
+                ProcessUsage(
+                    identity: identity,
+                    cpuSeconds: Self.delta(previous: previous, key: key, total: total, previousSweep: previousSweep),
+                    footprint: status.footprint,
+                    diskReadBytes: io.flatMap { io in
+                        prior.flatMap { $0.hasIO ? counterDelta($0.diskRead, io.read) : nil }
+                    } ?? 0,
+                    diskWriteBytes: io.map {
+                        prior?.hasIO == false
+                            ? 0 : Self.writeDelta(prior: prior, key: key, total: $0.write, previousSweep: previousSweep)
+                    } ?? 0,
+                    attributed: true))
+            nextPrevious[key] = Totals(cpu: total, diskRead: io?.read ?? 0, diskWrite: io?.write ?? 0, hasIO: io != nil)
+        }
+        previous = nextPrevious
+        identities = nextIdentities
+        kernelThreads = nextKernelThreads
+        previousSweep = sweepTime
+        return usages
+    }
+
+    /// CLOCK_BOOTTIME in whole clock ticks, the clock and resolution of a process's `starttime`.
+    static func bootClockTicks(ticksPerSecond: UInt64) -> UInt64 {
+        var now = timespec()
+        clock_gettime(CLOCK_BOOTTIME, &now)
+        return UInt64(now.tv_sec) &* ticksPerSecond &+ UInt64(now.tv_nsec) &* ticksPerSecond / 1_000_000_000
+    }
+
+    static func listPids(procRoot: String) -> [Int32] {
+        guard let dir = opendir(procRoot) else { return [] }
+        defer { closedir(dir) }
+        var pids: [Int32] = []
+        while let entry = readdir(dir) {
+            // Digits straight from d_name: /proc has an entry per process and this runs every sweep.
+            let pid = withUnsafeBytes(of: &entry.pointee.d_name) { raw -> Int32? in
+                var value: Int32 = 0
+                for (i, byte) in raw.enumerated() {
+                    if byte == 0 { return i > 0 ? value : nil }
+                    guard byte >= 0x30, byte <= 0x39, i < 9 else { return nil }
+                    value = value * 10 + Int32(byte - 0x30)
+                }
+                return nil
+            }
+            if let pid, pid > 0 { pids.append(pid) }
+        }
+        return pids
+    }
+
+    /// The path is the executable's (`exe`), which only the owner (or root) may read; otherwise argv[0] when it is
+    /// absolute. `comm` is cut at 15 bytes, so a longer argv[0] basename that starts with it is the better name.
+    static func makeIdentity(dir: String, key: ProcessKey, stat: LinuxProc.PidStat, uid: UInt32) -> ProcessIdentity {
+        let argv0 = LinuxProc.read(dir + "/cmdline").flatMap { LinuxProc.cmdline($0).first } ?? ""
+        var path = readLink(dir + "/exe") ?? ""
+        if path.hasSuffix(" (deleted)") { path.removeLast(" (deleted)".count) }
+        if path.isEmpty, argv0.hasPrefix("/") { path = argv0 }
+        var name = stat.comm
+        let argvName = argv0.split(separator: "/").last.map(String.init) ?? ""
+        if name.utf8.count >= 15, argvName.count > name.count, argvName.hasPrefix(name) { name = argvName }
+        if name.isEmpty { name = (path as NSString).lastPathComponent }
+        if name.isEmpty { name = "pid \(key.pid)" }
+        var identity = ProcessIdentity(key: key, ppid: stat.ppid, uid: uid, name: name, path: path)
+        identity.containerized = LinuxProc.readString(dir + "/cgroup", singleOpen: true).map(LinuxProc.isContainerCgroup) ?? false
+        return identity
+    }
+
+    private static func readLink(_ path: String) -> String? {
+        var buffer = [CChar](repeating: 0, count: 4096)
+        let length = readlink(path, &buffer, buffer.count)
+        guard length > 0 else { return nil }
+        return String(decoding: buffer[..<length].map { UInt8(bitPattern: $0) }, as: UTF8.self)
+    }
+
+    /// One-off lookup for short-lived callers such as hooks; nil when the process is gone or off limits.
+    public static func identity(pid: Int32) -> ProcessIdentity? {
+        identity(pid: pid, procRoot: "/proc", bootTime: hookBootTime, ticksPerSecond: UInt64(max(sysconf(Int32(_SC_CLK_TCK)), 1)))
+    }
+
+    /// This process's total CPU seconds and footprint, for the recorder's own cost.
+    public static func selfUsage() -> (cpu: Double, footprint: UInt64)? {
+        var usage = rusage()
+        guard getrusage(RUSAGE_SELF.rawValue, &usage) == 0,
+            let status = LinuxProc.readString("/proc/self/status", singleOpen: true).flatMap({ LinuxProc.pidStatus($0) })
+        else { return nil }
+        func seconds(_ t: timeval) -> Double { Double(t.tv_sec) + Double(t.tv_usec) / 1e6 }
+        return (seconds(usage.ru_utime) + seconds(usage.ru_stime), status.footprint)
+    }
+
+    // Read once per process: a hook walks up to 64 ancestors and every one needs it.
+    private static let hookBootTime = BootAnchor.hookBootTime(
+        procRoot: "/proc", environment: ProcessInfo.processInfo.environment)
+
+    static func identity(pid: Int32, procRoot: String, bootTime: UInt64?, ticksPerSecond: UInt64) -> ProcessIdentity? {
+        let dir = "\(procRoot)/\(pid)"
+        guard pid > 0, let bootTime, let stat = LinuxProc.readString(dir + "/stat", singleOpen: true).flatMap({ LinuxProc.pidStat($0) }),
+            let status = LinuxProc.readString(dir + "/status", singleOpen: true).flatMap({ LinuxProc.pidStatus($0) })
+        else { return nil }
+        let key = ProcessKey(
+            pid: pid, start: startMicros(bootTime: bootTime, starttime: stat.starttime, ticksPerSecond: ticksPerSecond))
+        return makeIdentity(dir: dir, key: key, stat: stat, uid: status.uid)
+    }
+}
+#endif

@@ -60,6 +60,16 @@ public struct DockerClient: Sendable {
             for (i, b) in bytes.enumerated() { dst[i] = b }
             dst[bytes.count] = 0
         }
+        #if os(Linux)
+        // Linux's sockaddr_un has no length field, and glibc imports SOCK_STREAM as an enum.
+        let fd = socket(AF_UNIX, Int32(SOCK_STREAM.rawValue), 0)
+        guard fd >= 0 else { throw .refused }
+        // Linux has no SO_NOSIGPIPE; sendAll passes MSG_NOSIGNAL instead.
+        guard (try? setTimeouts(fd, remaining: timeout)) != nil else {
+            close(fd)
+            throw .refused
+        }
+        #else
         addr.sun_len = UInt8(MemoryLayout<sockaddr_un>.size)
 
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
@@ -73,6 +83,7 @@ public struct DockerClient: Sendable {
             close(fd)
             throw .refused
         }
+        #endif
         // connect() on a Unix socket does not block on a full backlog on macOS; it fails fast with ECONNREFUSED.
         let rc = withUnsafePointer(to: &addr) {
             $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
@@ -88,7 +99,11 @@ public struct DockerClient: Sendable {
     }
 
     private func setTimeouts(_ fd: Int32, remaining: Double) throws(DockerError) {
+        #if os(Linux)
+        var tv = timeval(tv_sec: Int(remaining), tv_usec: Int((remaining - Double(Int(remaining))) * 1_000_000))
+        #else
         var tv = timeval(tv_sec: Int(remaining), tv_usec: Int32((remaining - Double(Int(remaining))) * 1_000_000))
+        #endif
         let size = socklen_t(MemoryLayout<timeval>.size)
         guard setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, size) == 0,
               setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, size) == 0
@@ -99,7 +114,11 @@ public struct DockerClient: Sendable {
         var sent = 0
         while sent < bytes.count {
             guard ContinuousClock.now < deadline else { throw .timeout }
+            #if os(Linux)
+            let n = bytes[sent...].withUnsafeBytes { send(fd, $0.baseAddress, $0.count, Int32(MSG_NOSIGNAL)) }
+            #else
             let n = bytes[sent...].withUnsafeBytes { send(fd, $0.baseAddress, $0.count, 0) }
+            #endif
             if n < 0 {
                 switch errno {
                 case EINTR: continue

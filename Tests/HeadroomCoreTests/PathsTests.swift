@@ -17,7 +17,12 @@ import Testing
 @Test func pathsRootOverride() {
     #expect(Paths.standard(environment: ["HEADROOM_ROOT": "/tmp/hr-x"]).root.path == "/tmp/hr-x")
     #expect(Paths.standard(environment: ["HEADROOM_ROOT": ""]).root.lastPathComponent == "headroom")
+    #if os(Linux)
+    // Foundation maps Application Support to the XDG data directory.
+    #expect(Paths.standard(environment: [:]).root.path.hasSuffix(".local/share/headroom"))
+    #else
     #expect(Paths.standard(environment: [:]).root.path.hasSuffix("Library/Application Support/headroom"))
+    #endif
 }
 
 @Test func ensureRootIsPrivate() throws {

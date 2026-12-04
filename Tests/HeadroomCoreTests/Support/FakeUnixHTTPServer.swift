@@ -49,13 +49,21 @@ final class FakeUnixHTTPServer: Sendable {
 
         var addr = sockaddr_un()
         addr.sun_family = sa_family_t(AF_UNIX)
+        #if os(macOS)
         addr.sun_len = UInt8(MemoryLayout<sockaddr_un>.size)
+        #endif
         let bytes = Array(path.utf8)
         withUnsafeMutableBytes(of: &addr.sun_path) { dst in
             for (i, b) in bytes.enumerated() { dst[i] = b }
             dst[bytes.count] = 0
         }
+        #if os(Linux)
+        let fd = socket(AF_UNIX, Int32(SOCK_STREAM.rawValue), 0)
+        // Linux has no SO_NOSIGPIPE, so a client that hangs up mid-response must not kill the test process.
+        signal(SIGPIPE, SIG_IGN)
+        #else
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+        #endif
         let bound = withUnsafePointer(to: &addr) {
             $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
                 bind(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
@@ -114,8 +122,10 @@ final class FakeUnixHTTPServer: Sendable {
 
             let conn = accept(listenFD, nil, nil)
             guard conn >= 0 else { continue }
+            #if os(macOS)
             var one: Int32 = 1
             setsockopt(conn, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
+            #endif
             _ = drainRequest(conn)
 
             if let response, let dripInterval {
@@ -149,8 +159,10 @@ final class FakeUnixHTTPServer: Sendable {
 
             let conn = accept(listenFD, nil, nil)
             guard conn >= 0 else { continue }
+            #if os(macOS)
             var one: Int32 = 1
             setsockopt(conn, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
+            #endif
             let path = requestPath(drainRequest(conn))
             log.paths.withLock { $0.append(path) }
             let route = routes[path] ?? Route(response: notFound)

@@ -1,4 +1,8 @@
+#if canImport(Darwin)
 import Darwin
+#else
+import Glibc
+#endif
 
 public struct CoreTicks: Sendable, Equatable {
     public var user: UInt64
@@ -23,6 +27,10 @@ public struct CPUReading: Sendable, Equatable {
     public var load5: Double
     public var load15: Double
     public var busySeconds: Double
+    #if os(Linux)
+    /// CPU pressure stall level; macOS has no counterpart, so the field exists only on Linux.
+    public var pressure: PressureLevel = .normal
+    #endif
 
     public init(
         user: Double, system: Double, idle: Double, perCoreBusy: [Double],
@@ -50,7 +58,13 @@ public struct CPUSampler {
         guard let previous, previous.count == current.count else { return nil }
         var loads = [Double](repeating: 0, count: 3)
         if getloadavg(&loads, 3) != 3 { loads = [0, 0, 0] }
+        #if os(Linux)
+        var reading = Self.reading(previous: previous, current: current, interval: interval, load: (loads[0], loads[1], loads[2]))
+        reading.pressure = Self.readPressure()
+        return reading
+        #else
         return Self.reading(previous: previous, current: current, interval: interval, load: (loads[0], loads[1], loads[2]))
+        #endif
     }
 
     public static func reading(
@@ -85,6 +99,7 @@ public struct CPUSampler {
         )
     }
 
+    #if os(macOS)
     private static func readTicks() -> [CoreTicks]? {
         var cpuCount: natural_t = 0
         var info: processor_info_array_t?
@@ -110,4 +125,5 @@ public struct CPUSampler {
                 nice: UInt64(UInt32(bitPattern: info[base + Int(CPU_STATE_NICE)])))
         }
     }
+    #endif
 }
