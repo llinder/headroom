@@ -1,4 +1,8 @@
+#if canImport(Darwin)
 import Darwin
+#else
+import Glibc
+#endif
 import Foundation
 import HeadroomCore
 
@@ -126,6 +130,16 @@ final class TopSession {
     }
 
     /// Display only: the basename of the process's working directory, never stored or logged.
+    #if os(Linux)
+    private static func workingDirectoryName(pid: Int32) -> String? {
+        var buffer = [CChar](repeating: 0, count: 4096)
+        let length = readlink("/proc/\(pid)/cwd", &buffer, buffer.count)
+        guard length > 0 else { return nil }
+        let path = String(decoding: buffer[..<length].map { UInt8(bitPattern: $0) }, as: UTF8.self)
+        let name = URL(fileURLWithPath: path).lastPathComponent
+        return name.isEmpty || name == "/" ? nil : name
+    }
+    #else
     private static func workingDirectoryName(pid: Int32) -> String? {
         var info = proc_vnodepathinfo()
         let size = Int32(MemoryLayout<proc_vnodepathinfo>.size)
@@ -136,6 +150,7 @@ final class TopSession {
         let name = URL(fileURLWithPath: path).lastPathComponent
         return name.isEmpty || path.isEmpty ? nil : name
     }
+    #endif
 }
 
 enum TopCommand {

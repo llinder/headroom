@@ -1,3 +1,5 @@
+// The report renders through CoreGraphics and is read back with PDFKit, both macOS-only.
+#if canImport(PDFKit)
 import Foundation
 import PDFKit
 import Testing
@@ -451,3 +453,4 @@ private func fullText(_ doc: PDFDocument) -> String {
         #expect(abs(m.capacityBars[1].1 - 0.2) < 1e-9)
     }
 }
+#endif

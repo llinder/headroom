@@ -1,3 +1,5 @@
+// CoreGraphics and CoreText have no Linux counterpart, so the PDF report is macOS-only.
+#if canImport(CoreGraphics)
 import CoreGraphics
 import CoreText
 import Foundation
@@ -251,3 +253,4 @@ enum Charts {
         flush()
     }
 }
+#endif

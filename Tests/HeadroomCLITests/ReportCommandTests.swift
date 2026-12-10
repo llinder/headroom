@@ -51,6 +51,7 @@ private final class Fixture {
 }
 
 @Suite struct ReportCommandTests {
+    #if os(macOS)
     @Test func reportCLIWritesFile() throws {
         let f = try Fixture()
         let result = f.run()
@@ -60,6 +61,55 @@ private final class Fixture {
         let size = try FileManager.default.attributesOfItem(atPath: result.file.path)[.size] as? Int ?? 0
         #expect(size > 0)
     }
+    #endif
+
+    #if os(Linux)
+    @Test func reportSaysItNeedsMacOSAndWritesNothing() throws {
+        let f = try Fixture()
+        let result = f.run()
+        #expect(result.status == 1)
+        #expect(result.out.isEmpty)
+        #expect(result.err.count == 1)
+        #expect(result.err.first?.contains("needs macOS") == true)
+        #expect(result.err.first?.contains(f.paths.database.path) == true)
+        #expect(!FileManager.default.fileExists(atPath: result.file.path))
+        #expect(result.err.first?.contains(".backup") == true, "a plain copy can miss what is still in the WAL")
+        #expect(result.err.first?.contains(".backup headroom.db") == false, "run in the data directory, that is the live database")
+    }
+
+    /// The shell must hand sqlite3 the database path and the dot-command unchanged, whatever the home holds.
+    @Test func backupCommandSurvivesTheShell() throws {
+        let home = "/home/o'neil \"x\" \\ $HOME"
+        let command = Report.backupCommand(
+            database: home + "/.local/share/headroom/headroom.db", home: home, machine: "0123abcd")
+        let shell = Process()
+        shell.executableURL = URL(filePath: "/bin/sh")
+        shell.arguments = ["-c", #"sqlite3() { printf '%s\n' "$@"; }; "# + command]
+        let pipe = Pipe()
+        shell.standardOutput = pipe
+        try shell.run()
+        let output = try #require(try pipe.fileHandleForReading.readToEnd())
+        shell.waitUntilExit()
+        #expect(
+            String(decoding: output, as: UTF8.self) == home + "/.local/share/headroom/headroom.db\n"
+                + #".backup "/home/o'neil \"x\" \\ $HOME/headroom-copy-0123abcd.db""# + "\n")
+        #expect(
+            Report.backupCommand(database: "/d/headroom.db", home: "/home/u/", machine: "0123abcd")
+                == #"sqlite3 '/d/headroom.db' '.backup "/home/u/headroom-copy-0123abcd.db"'"#)
+    }
+
+    @Test func macOSHintNamesTheMachineTheReportPicked() throws {
+        let f = try Fixture()
+        let picked = f.run(machine: String(other.machineId.prefix(6)))
+        #expect(picked.err.first?.contains("--machine \(other.machineId.prefix(8))") == true)
+        #expect(picked.err.first?.contains("headroom-copy-\(other.machineId.prefix(8)).db") == true, "one copy per machine")
+        let stranger = MachineInfo(
+            model: "x", chip: "", serialHash: "z", perfCores: 1, effCores: 0, ramBytes: 1, diskBytes: 0)
+        let fallback = f.run(current: stranger)
+        #expect(fallback.err.first?.contains("--machine \(machine.machineId.prefix(8))") == true, "the most recent machine")
+        #expect(fallback.err.first?.contains(stranger.machineId.prefix(8)) == false)
+    }
+    #endif
 
     @Test func missingDatabaseIsAnError() throws {
         let f = try Fixture(seed: false)
@@ -78,6 +128,7 @@ private final class Fixture {
         #expect(result.err.first?.hasPrefix("database unreadable: ") == true)
     }
 
+    #if os(macOS)
     @Test func machinePrefixSelects() throws {
         let f = try Fixture()
         #expect(f.run(machine: String(other.machineId.prefix(6))).status == 0)
@@ -86,13 +137,16 @@ private final class Fixture {
         #expect(none.err == ["headroom: no machine id starts with zzzz"])
         #expect(f.run(machine: "").status == 1)
     }
+    #endif
 
+    #if os(macOS)
     @Test func unknownCurrentMachineFallsBackToMostRecent() throws {
         let f = try Fixture()
         let stranger = MachineInfo(
             model: "Mac99,1", chip: "", serialHash: "z", perfCores: 1, effCores: 0, ramBytes: 0, diskBytes: 0)
         #expect(f.run(current: stranger).status == 0)
     }
+    #endif
 
     @Test func futureSinceIsNamed() throws {
         let f = try Fixture()

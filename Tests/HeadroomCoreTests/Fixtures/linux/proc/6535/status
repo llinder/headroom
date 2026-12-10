@@ -1,0 +1,59 @@
+Name:	(sd-pam)
+Umask:	0002
+State:	S (sleeping)
+Tgid:	6535
+Ngid:	0
+Pid:	6535
+PPid:	6534
+TracerPid:	0
+Uid:	1001	1001	1001	1001
+Gid:	1001	1001	1001	1001
+FDSize:	64
+Groups:	 
+NStgid:	6535
+NSpid:	6535
+NSpgid:	6534
+NSsid:	6534
+Kthread:	0
+VmPeak:	   22268 kB
+VmSize:	   22268 kB
+VmLck:	       0 kB
+VmPin:	       0 kB
+VmHWM:	    3544 kB
+VmRSS:	    3544 kB
+RssAnon:	    1464 kB
+RssFile:	    2080 kB
+RssShmem:	       0 kB
+VmData:	     824 kB
+VmStk:	     272 kB
+VmExe:	     116 kB
+VmLib:	   16940 kB
+VmPTE:	      88 kB
+VmSwap:	       0 kB
+HugetlbPages:	       0 kB
+CoreDumping:	0
+THP_enabled:	1
+untag_mask:	0xffffffffffffff
+Threads:	1
+SigQ:	0/233229
+SigPnd:	0000000000000000
+ShdPnd:	0000000000000000
+SigBlk:	0000000000000000
+SigIgn:	0000000000001000
+SigCgt:	0000000000000000
+CapInh:	0000000800000000
+CapPrm:	0000000000000000
+CapEff:	0000000000000000
+CapBnd:	000001ffffffffff
+CapAmb:	0000000000000000
+NoNewPrivs:	0
+Seccomp:	0
+Seccomp_filters:	0
+Speculation_Store_Bypass:	thread vulnerable
+SpeculationIndirectBranch:	unknown
+Cpus_allowed:	ffff
+Cpus_allowed_list:	0-15
+Mems_allowed:	00000000,00000001
+Mems_allowed_list:	0
+voluntary_ctxt_switches:	1
+nonvoluntary_ctxt_switches:	0

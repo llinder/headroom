@@ -8,9 +8,17 @@ struct SamplingBenchmarkTests {
     @Test(.enabled(if: ProcessInfo.processInfo.environment["HEADROOM_BENCH"] == "1", "wall-clock budget; run via make bench")) func samplingPassBudget() {
         var pipeline = SamplingPipeline(classifier: Classifier(rules: .defaults, currentUID: getuid()), config: HeadroomConfig())
         pipeline.discard()
+        #if os(Linux)
+        let processCount = ProcessSampler.listPids(procRoot: "/proc").count
+        #else
         var counter = ProcessSampler()
         let processCount = counter.sweep().count
+        #endif
+        #if os(Linux)
+        let budget = budgetPerPass + budgetPerProcess * processCount
+        #else
         let budget = budgetPerProcess * processCount
+        #endif
 
         // The median of batch means, so one batch slowed by other tests running in parallel can't fail the run.
         let batches = 10
@@ -38,11 +46,36 @@ struct SamplingBenchmarkTests {
     // as a dev machine got busier. Measured in a debug build (what `swift test` runs) on an M-series machine:
     // 3.4–3.6 ms for ~410 swept processes (~8.5 µs each) when quiet, 4.7–5.1 ms for ~430 (~11 µs each) under
     // load average 4. Release is about half that. 20 µs leaves about 2× headroom at the loaded rate.
+    #if os(Linux)
+    // Per /proc pid entry, not per swept process: the sweep lists kernel threads too, a few hundred on a host and
+    // none in a container's own pid namespace. Reading a process's `stat` and `status` costs about 13 µs in the
+    // kernel alone, before any Swift runs, so the macOS per-process budget can't hold. Measured in a debug build
+    // on a 16 vCPU Graviton3 host at load average 2–4, about 420 entries, half of them kernel threads: 8.2–8.5 ms
+    // (about 20 µs each) with kernel threads cached, 11.0–11.3 ms without. 50 µs leaves about 2.5× headroom.
+    private let budgetPerProcess = Duration.microseconds(50)
+    // A pass also has a cost that doesn't grow with the process count: /proc/stat, meminfo, vmstat, diskstats, the
+    // PSI files, statvfs and the pipeline itself. In a container with its own pid namespace (5 or 6 entries) it is
+    // nearly the whole pass, which measured 0.94–1.8 ms on the same host, so a per-entry budget alone fails there.
+    // 5 ms keeps about 2.9× headroom in the container and adds about a quarter to the host's budget.
+    private let budgetPerPass = Duration.milliseconds(5)
+    #else
     private let budgetPerProcess = Duration.microseconds(20)
+    #endif
 }
 
 struct SamplingPipelineTests {
     @Test func firstSampleHasNoBaselineThenTicksFlow() throws {
+        #if os(Linux)
+        // The top-five lists need five processes, and a container's own pid namespace can hold fewer.
+        let sleepers = try (0..<5).map { _ in
+            let sleeper = Process()
+            sleeper.executableURL = URL(filePath: "/bin/sleep")
+            sleeper.arguments = ["60"]
+            try sleeper.run()
+            return sleeper
+        }
+        defer { sleepers.forEach { $0.terminate() } }
+        #endif
         var pipeline = SamplingPipeline(classifier: Classifier(rules: .defaults, currentUID: getuid()), config: HeadroomConfig())
         #expect(pipeline.sample(now: 0, interval: 10, refreshSpace: true, thermal: .nominal).tick == nil)
         let second = pipeline.sample(now: 10, interval: 10, refreshSpace: false, thermal: .fair).tick

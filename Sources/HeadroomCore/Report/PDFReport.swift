@@ -1,3 +1,5 @@
+// CoreGraphics and CoreText have no Linux counterpart, so the PDF report is macOS-only.
+#if canImport(CoreGraphics)
 import CoreGraphics
 import CoreText
 import Foundation
@@ -238,3 +240,4 @@ public enum PDFReport {
         for note in a.notes { c.text(note, body, after: 2) }
     }
 }
+#endif

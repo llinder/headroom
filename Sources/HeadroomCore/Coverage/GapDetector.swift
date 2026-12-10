@@ -1,4 +1,8 @@
+#if canImport(Darwin)
 import Darwin
+#else
+import Glibc
+#endif
 import Foundation
 
 public enum GapDetector {
@@ -21,6 +25,7 @@ public enum GapDetector {
         return DateInterval(start: Date(timeIntervalSince1970: longest.0), end: Date(timeIntervalSince1970: longest.1))
     }
 
+    #if os(macOS)
     public static func bootTime() -> Double {
         sysctlTime("kern.boottime") ?? 0
     }
@@ -36,4 +41,15 @@ public enum GapDetector {
         guard sysctlbyname(name, &value, &size, nil, 0) == 0, value.tv_sec > 0 else { return nil }
         return Double(value.tv_sec) + Double(value.tv_usec) / 1e6
     }
+    #elseif os(Linux)
+    public static func bootTime() -> Double {
+        LinuxProc.readString("/proc/stat").flatMap { LinuxProc.bootTime(stat: $0) }.map { Double($0) } ?? 0
+    }
+
+    /// Linux keeps no record of when the last suspend began or ended, so a sleep during the recorder's absence
+    /// can't be told apart from awake time; the startup gap then covers the whole absence.
+    public static func lastSleepWake() -> (sleep: Double?, wake: Double?) {
+        (nil, nil)
+    }
+    #endif
 }

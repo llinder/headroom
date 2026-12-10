@@ -16,6 +16,13 @@ public enum ThermalLevel: Int, Sendable {
     case serious
     case critical
 
+    #if os(Linux)
+    /// swift-corelibs-foundation has no thermal state, and Linux thermal zones have no common scale; a throttled
+    /// CPU still shows up as lower throughput and higher CPU pressure.
+    public static func current() -> ThermalLevel {
+        .nominal
+    }
+    #else
     public static func current() -> ThermalLevel {
         switch ProcessInfo.processInfo.thermalState {
         case .nominal: .nominal
@@ -25,6 +32,7 @@ public enum ThermalLevel: Int, Sendable {
         @unknown default: .nominal
         }
     }
+    #endif
 }
 
 public enum LimitEvaluator {
@@ -43,6 +51,11 @@ public enum LimitEvaluator {
         {
             flags.insert(.cpuSaturated)
         }
+        #if os(Linux)
+        // Tasks queueing for a CPU almost all the time is saturation even when the load average, which on Linux
+        // also counts tasks waiting on I/O, says otherwise.
+        if cpu.pressure == .critical { flags.insert(.cpuSaturated) }
+        #endif
         switch thermal {
         case .serious, .critical: flags.insert(.thermalLimited)
         case .nominal, .fair: break

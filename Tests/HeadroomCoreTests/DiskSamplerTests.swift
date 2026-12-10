@@ -51,7 +51,9 @@ import Testing
         let fd = open(url.path, O_WRONLY | O_CREAT | O_TRUNC, 0o600)
         try #require(fd >= 0)
         defer { close(fd) }
+        #if os(macOS)
         _ = fcntl(fd, F_NOCACHE, 1)
+        #endif
         let chunk = [UInt8](repeating: 0xA5, count: 1 << 20)
         for _ in 0..<megabytes {
             let written = chunk.withUnsafeBytes { write(fd, $0.baseAddress, $0.count) }

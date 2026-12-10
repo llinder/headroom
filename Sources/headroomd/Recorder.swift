@@ -1,7 +1,13 @@
+#if canImport(Darwin)
 import Darwin
+#else
+import Glibc
+#endif
 import Foundation
 import HeadroomCore
+#if canImport(os)
 import os
+#endif
 
 @MainActor
 final class Recorder {
@@ -33,7 +39,9 @@ final class Recorder {
     private let leftoverIdleThreshold: Double
     private let readMeta: Statement
     private let writeMeta: Statement
+    #if os(macOS)
     private let timebase: mach_timebase_info_data_t
+    #endif
     private let clock = SuspendingClock()
     private var liveState: LiveStateWriter
     private var swapGrowth = SwapGrowth()
@@ -91,6 +99,10 @@ final class Recorder {
         writeMeta = try db.prepare("INSERT OR REPLACE INTO meta(key, value) VALUES(?, ?)")
         pipeline = SamplingPipeline(
             classifier: Classifier(rules: rules, currentUID: getuid()), config: config, interval: Self.interval)
+        #if os(Linux)
+        // Linux writes no jetsam or hang reports.
+        scanner = DiagnosticScanner(directories: [])
+        #else
         scanner = DiagnosticScanner(directories: [
             URL(filePath: "/Library/Logs/DiagnosticReports", directoryHint: .isDirectory),
             FileManager.default.homeDirectoryForCurrentUser.appending(path: "Library/Logs/DiagnosticReports"),
@@ -98,6 +110,7 @@ final class Recorder {
         var info = mach_timebase_info_data_t()
         mach_timebase_info(&info)
         timebase = info
+        #endif
         lastSample = clock.now
     }
 
@@ -267,6 +280,15 @@ final class Recorder {
             store.recordEvent(kind: "wake", ts: ts, payload: [:])
             pipeline.discard()
             lastSample = clock.now
+        #if os(Linux)
+        case .clockJump(let start, let end):
+            store.recordEvent(kind: "gap", ts: end, payload: [
+                "start": String(Int64(start)), "end": String(Int64(end)),
+            ])
+            log.notice("clock jumped \(Int64(end - start)) s; recorded as a gap")
+            pipeline.discard()
+            lastSample = clock.now
+        #endif
         }
     }
 
@@ -375,6 +397,14 @@ final class Recorder {
     }
 
     /// The recorder's own CPU since the previous call, in seconds, and its current footprint.
+    #if os(Linux)
+    private func readSelfUsage() -> (cpu: Double, footprint: UInt64) {
+        guard let usage = ProcessSampler.selfUsage() else { return (0, 0) }
+        let delta = lastSelfCPU.map { max(0, usage.cpu - $0) } ?? 0
+        lastSelfCPU = usage.cpu
+        return (delta, usage.footprint)
+    }
+    #else
     private func readSelfUsage() -> (cpu: Double, footprint: UInt64) {
         var info = rusage_info_v6()
         let status = withUnsafeMutablePointer(to: &info) { pointer in
@@ -389,6 +419,7 @@ final class Recorder {
         lastSelfCPU = total
         return (delta, info.ri_phys_footprint)
     }
+    #endif
 
     private func metaValue(_ key: String) throws -> String? {
         readMeta.reset()

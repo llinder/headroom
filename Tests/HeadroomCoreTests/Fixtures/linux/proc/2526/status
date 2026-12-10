@@ -1,0 +1,59 @@
+Name:	kubelet
+Umask:	0022
+State:	S (sleeping)
+Tgid:	2526
+Ngid:	0
+Pid:	2526
+PPid:	1575
+TracerPid:	0
+Uid:	0	0	0	0
+Gid:	0	0	0	0
+FDSize:	64
+Groups:	0 
+NStgid:	2526	230
+NSpid:	2526	230
+NSpgid:	2526	230
+NSsid:	2526	230
+Kthread:	0
+VmPeak:	 3068884 kB
+VmSize:	 3004884 kB
+VmLck:	       0 kB
+VmPin:	       0 kB
+VmHWM:	  102604 kB
+VmRSS:	  102604 kB
+RssAnon:	   42704 kB
+RssFile:	   59900 kB
+RssShmem:	       0 kB
+VmData:	  276920 kB
+VmStk:	     132 kB
+VmExe:	   72076 kB
+VmLib:	    1780 kB
+VmPTE:	     512 kB
+VmSwap:	       0 kB
+HugetlbPages:	       0 kB
+CoreDumping:	0
+THP_enabled:	1
+untag_mask:	0xffffffffffffff
+Threads:	24
+SigQ:	1/233229
+SigPnd:	0000000000000000
+ShdPnd:	0000000000000000
+SigBlk:	fffffffc3bba3a00
+SigIgn:	0000000000000000
+SigCgt:	fffffffd7fc1feff
+CapInh:	0000000000000000
+CapPrm:	000001ffffffffff
+CapEff:	000001ffffffffff
+CapBnd:	000001ffffffffff
+CapAmb:	0000000000000000
+NoNewPrivs:	0
+Seccomp:	0
+Seccomp_filters:	0
+Speculation_Store_Bypass:	thread vulnerable
+SpeculationIndirectBranch:	unknown
+Cpus_allowed:	ffff
+Cpus_allowed_list:	0-15
+Mems_allowed:	00000000,00000001
+Mems_allowed_list:	0
+voluntary_ctxt_switches:	159
+nonvoluntary_ctxt_switches:	1
