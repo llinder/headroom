@@ -107,7 +107,7 @@ Check, unpack and install:
 ```sh
 grep headroom-X.Y.Z-macos-arm64.tar.gz SHA256SUMS | shasum -a 256 -c   # sha256sum -c on Linux
 tar -xzf headroom-X.Y.Z-macos-arm64.tar.gz
-xattr -d com.apple.quarantine headroom headroomd   # macOS, browser downloads only
+xattr -d com.apple.quarantine headroom headroomd 2>/dev/null || true   # macOS, browser downloads only
 ./headroom install
 ```
 
@@ -668,10 +668,12 @@ and on Linux arm64 and amd64, for every pull request and push to `main`. A bench
 miss on a shared runner shows as a warning and doesn't fail the build.
 
 To release, set `HeadroomVersion.current` in `Sources/HeadroomCore/Version.swift`
-(the one place the version lives; `headroom --version` prints it), merge, then
-push the tag `vX.Y.Z`. `.github/workflows/release.yml` builds the three archives,
-fails if `headroom --version` doesn't match the tag, and publishes them with
-`SHA256SUMS` as a GitHub release.
+(the one place the version lives; `headroom --version` prints it) and merge. Wait
+for CI to pass on that merge commit in main: the release runs no tests, and a
+pending CI run on main is cancelled by the next push, so check that run itself.
+Then push the tag `vX.Y.Z` on that commit. `.github/workflows/release.yml` builds
+the three archives, fails if `headroom --version` doesn't match the tag, and
+publishes them with `SHA256SUMS` as a GitHub release.
 
 ## Uninstall
 
