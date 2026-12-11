@@ -89,6 +89,31 @@ The `SessionStart` hook only adds labels (session id, model) to agent runs. Runs
 are detected from the process tree, so tracking works without it. Both hooks
 always exit 0 and never fail an agent's action.
 
+### Prebuilt binaries
+
+Each `vX.Y.Z` [release](https://github.com/llinder/headroom/releases) has
+`headroom-X.Y.Z-macos-arm64.tar.gz`, `headroom-X.Y.Z-linux-arm64.tar.gz` and
+`headroom-X.Y.Z-linux-amd64.tar.gz`, each holding just `headroom` and `headroomd`,
+and a `SHA256SUMS` file covering them.
+
+The macOS binaries are neither signed nor notarized. If you downloaded the
+archive with a browser, Gatekeeper refuses to run them until you remove the
+quarantine flag, so the `xattr` line below comes before `./headroom install`,
+which would copy the flag along with the binaries. Skip it on Linux, or if you
+downloaded with `curl` or `gh`, which set no flag.
+
+Check, unpack and install:
+
+```sh
+grep headroom-X.Y.Z-macos-arm64.tar.gz SHA256SUMS | shasum -a 256 -c   # sha256sum -c on Linux
+tar -xzf headroom-X.Y.Z-macos-arm64.tar.gz
+xattr -d com.apple.quarantine headroom headroomd 2>/dev/null || true   # macOS, browser downloads only
+./headroom install
+```
+
+The Linux binaries run on Ubuntu 24.04 or later (glibc 2.38+) with the
+libraries [Requirements](#requirements) lists, and need no Swift toolchain.
+
 ## Linux
 
 The recorder, `top`, `status`, the status line, the agent hooks, leftovers and
@@ -100,9 +125,16 @@ arm64.
 
 - **To build:** Swift 6.1 or later (a swift.org toolchain or the official
   `swift:*-noble` image) and the SQLite headers (`apt install libsqlite3-dev`).
-- **To run:** glibc and `libsqlite3-0`, which stock Ubuntu has. `make build`
-  links the Swift runtime and Foundation into the binaries (`--static-swift-stdlib`),
-  so the machine that runs them needs no Swift toolchain. The binaries are about
+- **To run:** glibc, `libstdc++6`, `libgcc-s1` and `libsqlite3-0`. Every Ubuntu
+  has the first three, but minimal images and containers can lack
+  `libsqlite3-0`, so on Ubuntu 24.04 or later install the packages with
+  `sudo apt install libstdc++6 libgcc-s1 libsqlite3-0` (a no-op for any already
+  there). The prebuilt binaries need Ubuntu 24.04 or later (glibc 2.38+); a
+  binary you build needs at least the glibc of the machine that built it.
+  `make build` links the Swift runtime and Foundation into the binaries
+  (`--static-swift-stdlib`), so the machine that runs them needs no Swift
+  toolchain. Only the C++ runtime, which Foundation's Unicode support uses, stays
+  a shared library. The binaries are about
   75 MB each, mostly Unicode data; loading the runtime as shared libraries
   instead would cost about 4 ms at every start, most of the status line's 5 ms
   budget.
@@ -630,6 +662,18 @@ make test      # swift test: the default suite
 make bench     # wall-clock budget tests (reader speed, sampling pass, status line, hook); run on an idle machine
 make build     # release build only
 ```
+
+CI (`.github/workflows/ci.yml`) builds, tests and runs the bench on macOS arm64
+and on Linux arm64 and amd64, for every pull request and push to `main`. A bench
+miss on a shared runner shows as a warning and doesn't fail the build.
+
+To release, set `HeadroomVersion.current` in `Sources/HeadroomCore/Version.swift`
+(the one place the version lives; `headroom --version` prints it) and merge. Wait
+for CI to pass on that merge commit in main: the release runs no tests, and a
+pending CI run on main is cancelled by the next push, so check that run itself.
+Then push the tag `vX.Y.Z` on that commit. `.github/workflows/release.yml` builds
+the three archives, fails if `headroom --version` doesn't match the tag, and
+publishes them with `SHA256SUMS` as a GitHub release.
 
 ## Uninstall
 
